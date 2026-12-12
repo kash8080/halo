@@ -1,0 +1,3 @@
+# Local workbook export and independent recalculation for python -m spreadsheets.prepare
+openpyxl==3.1.5
+formulas[excel]==1.3.4
