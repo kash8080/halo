@@ -24,6 +24,8 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 ## How to reproduce
 
+Use the Halo release for competition base `f46dfdbb`.
+
 ```bash
 # the one command from run.command in submission.yaml
 ```
