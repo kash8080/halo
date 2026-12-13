@@ -1,0 +1,45 @@
+# Inkling-2-Mini serving check: a tiny rank-16 attention LoRA on the protocol v3 last-action rows, one H200, EP1.
+# Proves the update, the save, the streaming merge into the packed release and vLLM serving. Not a training recipe.
+# Paths are overridden by spreadsheets/modal_jobs.py: model_name_or_path, dataset, output_dir.
+
+model_name_or_path: /mnt/halo/models/mini-5703cc2
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+dataset: /mnt/halo/data/v3/rows.jsonl
+conversation_field: prompt
+tools_field: tools
+reasoning_effort_field: reasoning_effort
+assistant_message_template: "<|message_model|>"
+train_on_completions_only: true
+train_on_last_assistant_only: true
+dataset_num_proc: 4
+
+packing: false
+max_length: 8192
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 4
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+learning_rate: 2.0e-04
+lr_scheduler_type: constant
+warmup_steps: 0
+max_steps: 8
+seed: 211
+
+output_dir: /mnt/halo/runs/tiny/train
+save_strategy: steps
+save_steps: 8
+eval_strategy: "no"
+logging_steps: 1
+report_to: none
+enable_efficiency_metrics: true
+generate_eval_examples: false
+log_decoded_samples: false

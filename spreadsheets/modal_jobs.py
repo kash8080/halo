@@ -1,0 +1,460 @@
+"""Modal jobs for the Inkling-2-Mini serving, merge and timing checks.
+
+Images are pinned by digest. Every function runs with retries=0 and max_containers=1, a hard timeout and,
+for servers, an independent readiness deadline. Outputs go to the `halo-mini-repair` Volume.
+"""
+
+import filecmp
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import modal
+from huggingface_hub import snapshot_download
+
+ROOT = Path(__file__).resolve().parent
+HALO_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:3defddf3fa00265119fd36cb1914f045ac9ea94c78027fb5acd050e0c30eb112"
+VLLM_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:e7e4b3399dda2351045e8a253833d5fd26738169c31fca7148e9138f3c0c63d2"
+MODEL = "thinkingmachines/Inkling-2-Mini"
+REVISION = "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c"
+MOUNT = "/mnt/halo"
+RELEASE = f"{MOUNT}/models/mini-{REVISION[:7]}"
+CLIENT_LIB = "/opt/client-lib"
+CLIENT_PINS = "tml-renderers==0.5.1 transformers==5.27.0 tokenizers==0.23.3 openpyxl==3.1.5 'formulas[excel]==1.3.4'"
+READY_SECONDS = 20 * 60
+PORT = 8000
+
+app = modal.App("halo-mini-step5")
+volume = modal.Volume.from_name("halo-mini-repair", create_if_missing=True, version=2)
+ENV = {
+    "HF_HOME": f"{MOUNT}/hf",
+    "HF_HUB_DISABLE_TELEMETRY": "1",
+    "TMPDIR": "/tmp",
+}
+vllm_image = (
+    modal.Image.from_registry(VLLM_IMAGE)
+    .entrypoint([])
+    .run_commands(f"python3 -m pip install --no-cache-dir --target {CLIENT_LIB} {CLIENT_PINS}")
+    .env({**ENV, "VLLM_SERVER_DEV_MODE": "0", "VLLM_ENFORCE_STRICT_TOOL_CALLING": "0"})
+    .add_local_dir(ROOT, "/opt/src/spreadsheets", ignore=["__pycache__"])
+    .add_local_dir(ROOT.parent / "tests/cpu/spreadsheets", "/opt/src/grader_tests", ignore=["__pycache__"])
+)
+halo_image = (
+    modal.Image.from_registry(HALO_IMAGE)
+    .entrypoint([])
+    .env(
+        {
+            **ENV,
+            "PYTHONPATH": "/workspace",
+            "HALO_IN_CONTAINER": "1",
+            "HALO_DATA_ROOT": MOUNT,
+            "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+            "CUDA_DEVICE_MAX_CONNECTIONS": "1",
+        }
+    )
+    .add_local_dir(ROOT, "/opt/src/spreadsheets", ignore=["__pycache__"])
+)
+LIMITS = {"retries": 0, "max_containers": 1, "volumes": {MOUNT: volume}}
+
+
+def _sh(command, **kwargs):
+    result = subprocess.run(command, shell=True, capture_output=True, text=True, **kwargs)
+    return {"cmd": command, "rc": result.returncode, "out": result.stdout[-4000:], "err": result.stderr[-4000:]}
+
+
+def _host():
+    return [
+        _sh(c)
+        for c in (
+            "nproc",
+            "free -g",
+            "df -h / /tmp " + MOUNT,
+            "nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv",
+        )
+    ]
+
+
+def _client_env():
+    return {**os.environ, "PYTHONPATH": f"{CLIENT_LIB}:/opt/src"}
+
+
+@app.function(image=vllm_image, cpu=2, memory=8192, timeout=20 * 60, **LIMITS)
+def probe_vllm_image():
+    """CPU only: the server stack and the separate client stack both import."""
+    checks = _host() + [
+        _sh("env | grep -E '^(PYTHONPATH|VLLM_|HF_)' | sort"),
+        _sh("python3 -c 'import vllm, modal, sys; print(vllm.__version__, modal.__version__, sys.version)'"),
+        _sh("python3 -c 'import transformers; print(transformers.__version__)'"),
+    ]
+    script = (
+        "import tml_renderers.renderers, transformers, formulas, openpyxl, torch, spreadsheets.grading; "
+        "print(transformers.__version__, torch.__version__)"
+    )
+    result = subprocess.run(["python3", "-c", script], env=_client_env(), capture_output=True, text=True)
+    checks.append(
+        {"cmd": "client imports", "rc": result.returncode, "out": result.stdout, "err": result.stderr[-4000:]}
+    )
+    return checks
+
+
+@app.function(image=vllm_image, cpu=4, memory=16384, timeout=30 * 60, **LIMITS)
+def grader_tests():
+    """CPU only: the spreadsheet tests, grader and recalculation engine inside the serving image's client stack."""
+    install = _sh("python3 -m pip install --no-cache-dir --target /tmp/pytest-lib pytest==9.2.0")
+    env = {**_client_env(), "PYTHONPATH": f"{CLIENT_LIB}:/opt/src:/tmp/pytest-lib"}
+    tests = subprocess.run(
+        [
+            "python3",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-W",
+            "ignore::pytest.PytestUnknownMarkWarning",
+            "/opt/src/grader_tests",
+        ],
+        env=env,
+        cwd="/opt/src",
+        capture_output=True,
+        text=True,
+    )
+    return [
+        install | {"out": install["out"][-500:]},
+        {
+            "cmd": "pytest grader_tests",
+            "rc": tests.returncode,
+            "out": tests.stdout[-6000:],
+            "err": tests.stderr[-3000:],
+        },
+    ]
+
+
+@app.function(image=halo_image, cpu=2, memory=8192, timeout=20 * 60, **LIMITS)
+def probe_halo_image():
+    """CPU only: Halo, PEFT and the merge tool import in the training image."""
+    return _host() + [
+        _sh(
+            "python -c 'import halo, torch, transformers, peft; print(torch.__version__, transformers.__version__, peft.__version__)'"
+        ),
+        _sh("python /workspace/scripts/after_training/merge_peft_adapters.py --help | head -40"),
+        _sh(
+            "cd /workspace && git log -1 --format=%H 2>/dev/null; cat /workspace/VERSION 2>/dev/null; pip show whitehalo 2>/dev/null | head -2"
+        ),
+    ]
+
+
+@app.function(image=vllm_image, cpu=4, memory=16384, timeout=40 * 60, **LIMITS)
+def download_release():
+    """Snapshot the pinned public release into the Volume and record file hashes."""
+    start = time.monotonic()
+    snapshot_download(MODEL, revision=REVISION, local_dir=RELEASE)
+    seconds = time.monotonic() - start
+    sizes = {p.name: p.stat().st_size for p in Path(RELEASE).iterdir() if p.is_file()}
+    small = [n for n, s in sizes.items() if s < 200_000_000]
+    hashes = _sh(f"cd {RELEASE} && sha256sum " + " ".join(shlex.quote(n) for n in sorted(small)))
+    volume.commit()
+    return {"seconds": round(seconds, 1), "sizes": sizes, "hashes": hashes["out"]}
+
+
+def _serve_args(model_dir, served_name):
+    return [
+        "vllm",
+        "serve",
+        model_dir,
+        "--served-model-name",
+        served_name,
+        "--port",
+        str(PORT),
+        "--tensor-parallel-size",
+        "1",
+        "--max-model-len",
+        "16384",
+        "--gpu-memory-utilization",
+        "0.9",
+        "--moe-backend",
+        "triton",
+        "--reasoning-parser",
+        "inkling",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser",
+        "inkling",
+        "--return-tokens-as-token-ids",
+        "--logprobs-mode",
+        "processed_logprobs",
+        "--enable-prefix-caching",
+        "--generation-config",
+        "vllm",
+    ]
+
+
+def _wait_ready(server, deadline):
+    while time.monotonic() < deadline:
+        if server.poll() is not None:
+            raise RuntimeError(f"vLLM exited with {server.returncode} before readiness")
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=5) as response:
+                if response.status == 200:
+                    return
+        except OSError:
+            pass
+        time.sleep(5)
+    raise TimeoutError("vLLM missed its readiness deadline")
+
+
+def _gpu_sampler(path, stop):
+    with open(path, "a") as stream:
+        while not stop.is_set():
+            out = subprocess.run(
+                "nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits",
+                shell=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            stream.write(json.dumps({"t": round(time.time(), 1), "gpu": out}) + "\n")
+            stream.flush()
+            stop.wait(5)
+
+
+@app.function(image=vllm_image, gpu="H200", cpu=8, memory=131072, timeout=90 * 60, **LIMITS)
+def serve_and_run(model_dir: str, label: str, run_id: str, clients: list[list[str]]):
+    """Serve one checkpoint, run each client in turn against it, stop the server and keep every log on the Volume."""
+    out = Path(MOUNT) / "runs" / run_id / label
+    out.mkdir(parents=True, exist_ok=False)
+    record = {
+        "label": label,
+        "model_dir": model_dir,
+        "image": VLLM_IMAGE,
+        "host": _host(),
+        "args": _serve_args(model_dir, label),
+        "clients": [],
+    }
+    stop = threading.Event()
+    sampler = threading.Thread(target=_gpu_sampler, args=(out / "gpu.jsonl", stop), daemon=True)
+    sampler.start()
+    start = time.monotonic()
+    with open(out / "server.log", "w") as log:
+        server = subprocess.Popen(record["args"], stdout=log, stderr=subprocess.STDOUT)
+        try:
+            _wait_ready(server, start + READY_SECONDS)
+            record["ready_seconds"] = round(time.monotonic() - start, 1)
+            (out / "run.json").write_text(json.dumps(record, indent=1))
+            volume.commit()
+            env = {**_client_env(), "VLLM_SERVER_URL": f"http://127.0.0.1:{PORT}"}
+            for index, client_args in enumerate(clients):
+                t0 = time.monotonic()
+                client = subprocess.run(
+                    ["python3", "-m", *client_args, "--out", str(out / f"client-{index}")],
+                    env=env,
+                    cwd="/opt/src",
+                    capture_output=True,
+                    text=True,
+                )
+                record["clients"].append(
+                    {
+                        "args": client_args,
+                        "rc": client.returncode,
+                        "seconds": round(time.monotonic() - t0, 1),
+                        "out": client.stdout[-6000:],
+                        "err": client.stderr[-6000:],
+                    }
+                )
+                (out / "run.json").write_text(json.dumps(record, indent=1))
+                volume.commit()
+                if server.poll() is not None:
+                    raise RuntimeError("vLLM exited during the clients")
+        finally:
+            server.terminate()
+            try:
+                server.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                server.kill()
+            stop.set()
+            record["total_seconds"] = round(time.monotonic() - start, 1)
+            (out / "run.json").write_text(json.dumps(record, indent=1))
+            volume.commit()
+    return record
+
+
+def _run_logged(command, log_path, env=None, cwd=None):
+    t0 = time.monotonic()
+    with open(log_path, "w") as log:
+        rc = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=cwd).returncode
+    tail = Path(log_path).read_text()[-6000:]
+    return {"cmd": command, "rc": rc, "seconds": round(time.monotonic() - t0, 1), "tail": tail}
+
+
+HALO_ENV = {"PYTHONPATH": "/workspace:/opt/src"}
+
+
+@app.function(image=halo_image, gpu="H200", cpu=8, memory=131072, timeout=60 * 60, **LIMITS)
+def train_tiny(run_id: str):
+    """Halo SFT with the collator capture, then reload the saved adapter in transformers on the same GPU."""
+    out = Path(MOUNT) / "runs" / run_id / "train"
+    out.mkdir(parents=True, exist_ok=False)
+    record = {"image": HALO_IMAGE, "host": _host()}
+    stop = threading.Event()
+    threading.Thread(target=_gpu_sampler, args=(out / "gpu.jsonl", stop), daemon=True).start()
+    env = {**os.environ, **HALO_ENV}
+    try:
+        record["train"] = _run_logged(
+            [
+                "python",
+                "-m",
+                "spreadsheets.halo_capture",
+                str(out / "capture.jsonl"),
+                "/opt/src/spreadsheets/configs/mini-tiny-lora.yaml",
+                f"--model_name_or_path={RELEASE}",
+                f"--output_dir={out / 'ckpt'}",
+            ],
+            out / "train.log",
+            env=env,
+            cwd="/workspace",
+        )
+        volume.commit()
+        checkpoints = sorted((out / "ckpt").glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[1]))
+        record["checkpoints"] = [p.name for p in checkpoints]
+        if record["train"]["rc"] == 0 and checkpoints:
+            state = json.loads((checkpoints[-1] / "trainer_state.json").read_text())
+            record["log_history"] = state.get("log_history")
+            record["adapter_check"] = _run_logged(
+                [
+                    "python",
+                    "-m",
+                    "spreadsheets.adapter_check",
+                    "--base",
+                    RELEASE,
+                    "--adapter",
+                    str(checkpoints[-1]),
+                    "--tokens",
+                    f"{MOUNT}/data/v3/tokens.jsonl",
+                    "--out",
+                    str(out / "adapter_check.json"),
+                ],
+                out / "adapter_check.log",
+                env=env,
+                cwd="/opt/src",
+            )
+    finally:
+        stop.set()
+        (out / "run.json").write_text(json.dumps(record, indent=1))
+        volume.commit()
+    return record
+
+
+@app.function(image=halo_image, cpu=8, memory=32768, timeout=45 * 60, **LIMITS)
+def merge(run_id: str, checkpoint: str):
+    """Streaming merge into a fresh directory, restore the release's non-weight files, then verify bit for bit."""
+    out = Path(MOUNT) / "runs" / run_id / "merge"
+    out.mkdir(parents=True, exist_ok=False)
+    adapter = Path(MOUNT) / "runs" / run_id / "train" / "ckpt" / checkpoint
+    merged = out / "model"
+    env = {**os.environ, **HALO_ENV}
+    record = {"image": HALO_IMAGE, "adapter": str(adapter)}
+    record["merge"] = _run_logged(
+        [
+            "python",
+            "scripts/after_training/merge_peft_adapters.py",
+            "--adapter_dir",
+            str(adapter),
+            "--output_dir",
+            str(merged),
+            "--streaming",
+        ],
+        out / "merge.log",
+        env=env,
+        cwd="/workspace",
+    )
+    if record["merge"]["rc"] == 0:
+        restored = {}
+        for path in sorted(Path(RELEASE).iterdir()):
+            if (
+                path.is_file()
+                and (path.name == "mtp.safetensors" or not path.name.endswith(".safetensors"))
+                and path.name != "model.safetensors.index.json"
+            ):
+                target = merged / path.name
+                if not target.exists():
+                    restored[path.name] = "missing"
+                elif not filecmp.cmp(path, target, shallow=False):
+                    restored[path.name] = "differed"
+                    shutil.copy(target, out / f"merge-wrote-{path.name}")
+                else:
+                    continue
+                shutil.copy(path, target)
+        for path in sorted(Path(RELEASE).rglob("*")):
+            relative = path.relative_to(RELEASE)
+            if path.is_file() and len(relative.parts) > 1 and not (merged / relative).exists():
+                (merged / relative).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(path, merged / relative)
+                restored[str(relative)] = "missing"
+        record["restored_from_release"] = restored
+        record["check"] = _run_logged(
+            [
+                "python",
+                "-m",
+                "spreadsheets.merge_check",
+                "--base",
+                RELEASE,
+                "--merged",
+                str(merged),
+                "--adapter",
+                str(adapter),
+                "--out",
+                str(out / "merge_check.json"),
+            ],
+            out / "merge_check.log",
+            env=env,
+            cwd="/opt/src",
+        )
+    (out / "run.json").write_text(json.dumps(record, indent=1))
+    volume.commit()
+    return record
+
+
+def _probe_client():
+    return ["spreadsheets.serve_probe", "--tokenizer", RELEASE, "--artifacts", f"{MOUNT}/data/v3"]
+
+
+def _timing_client(seed):
+    return ["spreadsheets.episodes", "--tokenizer", RELEASE, "--split", "timing", "--seed", str(seed)]
+
+
+def _general_client():
+    return ["spreadsheets.episodes", "--tokenizer", RELEASE, "--count", "0", "--general"]
+
+
+@app.local_entrypoint()
+def main(job: str, run_id: str = "", checkpoint: str = "", model_dir: str = "", label: str = "", seeds: str = "307"):
+    if job == "probe":
+        for name, fn in (("vllm", probe_vllm_image), ("halo", probe_halo_image)):
+            sys.stdout.write(f"== {name}\n")
+            for check in fn.remote():
+                sys.stdout.write(json.dumps(check, indent=1) + "\n")
+        return
+    if job == "grader":
+        for check in grader_tests.remote():
+            sys.stdout.write(json.dumps(check, indent=1) + "\n")
+        return
+    if job == "download":
+        sys.stdout.write(json.dumps(download_release.remote(), indent=1) + "\n")
+        return
+    if not run_id:
+        raise SystemExit("--run-id is required")
+    if job == "serve":
+        clients = [_probe_client(), *[_timing_client(int(s)) for s in seeds.split(",")], _general_client()]
+        result = serve_and_run.remote(model_dir or RELEASE, label or "stock", run_id, clients)
+    elif job == "train":
+        result = train_tiny.remote(run_id)
+    elif job == "merge":
+        result = merge.remote(run_id, checkpoint)
+    else:
+        raise SystemExit(f"unknown job {job}")
+    sys.stdout.write(json.dumps(result, indent=1, default=str)[-20000:] + "\n")
