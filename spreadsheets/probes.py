@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from spreadsheets.compare import tool_schema
 
+MATH_SUFFIX = " Reply with only the number in decimal notation."
 _INSTRUCTIONS = (
     ("Alphabetize hen, ash, ray. Join with slashes, uppercase, no spaces.", "ASH/HEN/RAY"),
     ("Emit one compact JSON array containing the strings up and down, in that order.", '["up","down"]'),
@@ -102,7 +103,7 @@ def build_probes():
     for i, (query, key) in enumerate(_FACTS):
         add("knowledge", i, query + " Reply with only the uppercase option letter.", key)
     for i, (query, key) in enumerate(_MATH):
-        add("math", i, query + " Reply with only the number in decimal notation.", str(key))
+        add("math", i, query + MATH_SUFFIX, str(key))
     tools = [
         tool_schema(
             "turn",
@@ -141,11 +142,15 @@ def correct(row, text="", call=None, truncated=False):
     return text == expected
 
 
+def probe_request(row):
+    """Return model-visible fields only for development and sealed probes."""
+    return {
+        "prompt": [{"role": "user", "content": row["prompt"]}],
+        "tools": row["tools"],
+        "reasoning_effort": "high",
+    }
+
+
 if __name__ == "__main__":
     for row in build_probes():
-        request = {
-            "prompt": [{"role": "user", "content": row["prompt"]}],
-            "tools": row["tools"],
-            "reasoning_effort": "high",
-        }
-        sys.stdout.write(json.dumps(request, sort_keys=True) + "\n")
+        sys.stdout.write(json.dumps(probe_request(row), sort_keys=True) + "\n")
