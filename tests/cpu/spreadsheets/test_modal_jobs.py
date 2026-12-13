@@ -51,5 +51,31 @@ def test_screen_matches_the_incumbent_batches_without_opening_fresh_dev():
     ]
 
 
+def test_final_runs_both_frozen_endpoints_once_per_seed_and_the_sealed_suite_once_each():
+    with patch.object(jobs.serve_final, "spawn") as spawn:
+        jobs.main(job="final", run_id="s7", seeds="307,311,313")
+    calls = [c.args for c in spawn.call_args_list]
+    assert [(model, label) for model, label, _, _ in calls] == [
+        (jobs.FINAL_ENDPOINTS[name], f"{name}-{seed}") for seed in (307, 311, 313) for name in ("stock", "ckpt-354")
+    ]
+    keys = ("--split", "--generation-seed", "--first", "--count", "--seed")
+    for _, label, run, clients in calls:
+        assert run == "s7"
+        episode, *rest = clients
+        assert "--record" not in episode
+        assert tuple(episode[episode.index(k) + 1] for k in keys) == ("final", "107", "0", "96", label[-3:])
+        assert [c[0] for c in rest] == (["spreadsheets.sealed"] if label.endswith("307") else [])
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"seeds": "307,307"}, {"seeds": "401"}, {"seeds": "307", "model_dir": "/other"}, {"seeds": "307", "label": "x"}],
+)
+def test_final_refuses_other_models_and_seeds_before_serving(kwargs):
+    with patch.object(jobs.serve_final, "spawn") as spawn, pytest.raises(SystemExit):
+        jobs.main(job="final", run_id="s7", **kwargs)
+    spawn.assert_not_called()
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

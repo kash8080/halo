@@ -68,24 +68,34 @@ def compare_episodes(base, new):
 
 
 def compare_general(base, new):
+    """Paired counts by domain and overall, each with a 95% interval that resamples items."""
     base_by, new_by = {r["id"]: r for r in base}, {r["id"]: r for r in new}
-    if base_by.keys() != new_by.keys():
+    if base_by.keys() != new_by.keys() or len(base_by) != len(base) or len(new_by) != len(new):
         raise ValueError("General prompts must pair one to one by ID")
-    domains = defaultdict(Counter)
+    domains, pairs = defaultdict(Counter), defaultdict(dict)
     for key in sorted(base_by):
         b, n = base_by[key]["correct"], new_by[key]["correct"]
-        domains[base_by[key]["domain"]].update(base=b, new=n, wins=n > b, losses=b > n, n=1)
+        domain = base_by[key]["domain"]
+        domains[domain].update(base=b, new=n, wins=n > b, losses=b > n, n=1)
+        pairs[domain][key] = [(int(b), int(n))]
+    domains["overall"] = sum(domains.values(), Counter())
+    pairs["overall"] = {key: pair for items in list(pairs.values()) for key, pair in items.items()}
     fields = ("base", "new", "wins", "losses", "n")
+    report = {
+        d: {f: c[f] for f in fields} | {"interval_95": [round(x, 1) for x in project_interval(pairs[d])]}
+        for d, c in sorted(domains.items())
+    }
     return {
-        "by_domain": {d: {f: c[f] for f in fields} for d, c in sorted(domains.items())},
+        "overall": report.pop("overall"),
+        "by_domain": report,
         "truncated": {"base": sum(not r["stopped"] for r in base), "new": sum(not r["stopped"] for r in new)},
         "problems": {"base": sum(bool(r["problem"]) for r in base), "new": sum(bool(r["problem"]) for r in new)},
     }
 
 
-def _results(folder, kind, split, first):
+def _results(folders, kind, split, first):
     rows = []
-    for client in sorted(folder.glob("client-*")):
+    for client in sorted(c for folder in folders for c in folder.glob("client-*")):
         run = json.loads((client / "run.json").read_text())
         if kind == "episode" and (
             run["split"] != split or run["projects"][:1] != [f"{split}-{run['generation_seed']}-{first}"]
@@ -97,8 +107,8 @@ def _results(folder, kind, split, first):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", type=Path, required=True, help="endpoint directory holding client-* runs")
-    parser.add_argument("--new", type=Path, required=True)
+    parser.add_argument("--base", type=Path, nargs="+", required=True, help="endpoint directories holding client-*")
+    parser.add_argument("--new", type=Path, nargs="+", required=True)
     parser.add_argument("--split", default="dev")
     parser.add_argument("--first", type=int, default=12, help="first project index of the compared slot")
     args = parser.parse_args()
@@ -108,5 +118,6 @@ if __name__ == "__main__":
             _results(args.new, "episode", args.split, args.first),
         ),
         "general": compare_general(_results(args.base, "general", "", 0), _results(args.new, "general", "", 0)),
+        "errors": {"base": len(_results(args.base, "error", "", 0)), "new": len(_results(args.new, "error", "", 0))},
     }
     sys.stdout.write(json.dumps(report, indent=1) + "\n")

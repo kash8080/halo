@@ -214,14 +214,19 @@ def episode(server, renderer, tokenizer, case, seed, log):
     }
 
 
-def general(server, renderer, tokenizer, row):
+def general(server, renderer, tokenizer, row, ids=None, grader=correct):
+    """Score one prompt greedily. With ids, send those pinned tokens and record whether the renderer agrees."""
     cfg = PROTOCOL["general"]
     request = probe_request(row)
     spans, parser = renderer.render_for_completion(
         chat.OpenAIMessage.from_openai_chat_dicts(request["prompt"], request["tools"] or None)
     )
-    ids = flatten(spans)
-    parity = ids == hub_ids(tokenizer, request["prompt"], request["tools"], "high")
+    rendered = flatten(spans)
+    if ids is None:
+        ids = rendered
+        parity = ids == hub_ids(tokenizer, request["prompt"], request["tools"], "high")
+    else:
+        parity = rendered == ids
     t0 = time.monotonic()
     tokens, stopped = server.complete(ids, cfg["max_generated"], cfg["temperature"], cfg["top_p"], cfg["seed"])
     text, call, problem = "", None, None
@@ -249,7 +254,7 @@ def general(server, renderer, tokenizer, row):
         "stopped": stopped,
         "seconds": round(time.monotonic() - t0, 3),
         "problem": problem,
-        "correct": problem is None and correct(row, text, call, not stopped),
+        "correct": problem is None and grader(row, text, call, not stopped),
         "answer_sha256": sha256([text, call]),
     }
 
@@ -297,7 +302,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tokenizer", required=True, help="directory holding the release's tokenizer files")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--split", default="timing", choices=("timing", "dev", "train"))
+    parser.add_argument("--split", default="timing", choices=("timing", "dev", "train", "final"))
     parser.add_argument("--generation-seed", type=int, default=PROTOCOL["generation_seeds"]["pilot"])
     parser.add_argument("--first", type=int, default=0)
     parser.add_argument("--count", type=int, default=12)
@@ -306,8 +311,8 @@ def main():
     parser.add_argument("--concurrency", type=int, default=12)
     parser.add_argument("--record", action="store_true", help="also write each episode's messages and sampled IDs")
     args = parser.parse_args()
-    if args.generation_seed == PROTOCOL["generation_seeds"]["final"]:
-        raise SystemExit("The final family stays sealed until checkpoint freeze")
+    if (args.split == "final") != (args.generation_seed == PROTOCOL["generation_seeds"]["final"]):
+        raise SystemExit("The final family runs only as the final split at its own generation seed")
     if args.record and not all(is_recordable(args.split, i) for i in range(args.first, args.first + args.count)):
         raise SystemExit("Only training states and the Tinker development slot may be recorded")
     args.out.mkdir(parents=True, exist_ok=False)

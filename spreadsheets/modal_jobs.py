@@ -30,14 +30,23 @@ MOUNT = "/mnt/halo"
 RELEASE = f"{MOUNT}/models/mini-{REVISION[:7]}"
 CLIENT_LIB = "/opt/client-lib"
 ENGINE_PINS = "openpyxl==3.1.5 'formulas[excel]==1.3.4'"
-CLIENT_PINS = f"tml-renderers==0.5.1 transformers==5.27.0 tokenizers==0.23.3 {ENGINE_PINS}"
+GENERAL_PINS = " ".join(
+    line for line in (ROOT / "requirements-general.txt").read_text().splitlines() if line and line[0] != "#"
+)
+CLIENT_PINS = f"tml-renderers==0.5.1 transformers==5.27.0 tokenizers==0.23.3 {ENGINE_PINS} {GENERAL_PINS}"
 READY_SECONDS = 20 * 60
 CONFIGS = Path("/opt/src/spreadsheets/configs")
 PORT = 8000
+SEALED = f"{MOUNT}/data/sealed"
 
 CANDIDATE_SEEDS = (401, 409, 419, 421)
 EPOCHS = 2
 SAVES = 3
+
+# The participant froze these two endpoints for the final comparison. Nothing else may open the final family.
+FINAL_ENDPOINTS = {"stock": RELEASE, "ckpt-354": f"{MOUNT}/runs/s6r2/merge/checkpoint-354/model"}
+FINAL_PROJECTS = 96
+FINAL_CONTAINERS = 6
 
 app = modal.App("halo-mini-repair")
 volume = modal.Volume.from_name("halo-mini-repair", create_if_missing=True, version=2)
@@ -90,7 +99,7 @@ def _host():
 
 
 def _client_env():
-    return {**os.environ, "PYTHONPATH": f"{CLIENT_LIB}:/opt/src"}
+    return {**os.environ, "PYTHONPATH": f"{CLIENT_LIB}:/opt/src:{SEALED}/checker"}
 
 
 @app.function(image=vllm_image, cpu=2, memory=8192, timeout=20 * 60, **LIMITS)
@@ -165,6 +174,31 @@ def probe_halo_image():
     ]
 
 
+@app.function(image=vllm_image, cpu=4, memory=16384, timeout=20 * 60, **LIMITS)
+def prepare_sealed():
+    """CPU only: fetch the pinned sealed sources, then verify the suite, its token inputs and the IFEval checker."""
+    env = _client_env()
+    checks = [
+        _run_logged(
+            ["python3", "-m", "spreadsheets.general_files", SEALED], "/tmp/fetch.log", env=env, cwd="/opt/src"
+        ),
+        _run_logged(
+            ["python3", "-m", "spreadsheets.general", SEALED, "--tokenizer", RELEASE],
+            "/tmp/manifest.log",
+            env=env | {"HF_HUB_OFFLINE": "1"},
+            cwd="/opt/src",
+        ),
+        _run_logged(
+            ["python3", "-c", "from instruction_following_eval import evaluation_lib; print('checker ok')"],
+            "/tmp/checker.log",
+            env=env,
+            cwd="/opt/src",
+        ),
+    ]
+    volume.commit()
+    return checks
+
+
 @app.function(image=vllm_image, cpu=4, memory=16384, timeout=40 * 60, **LIMITS)
 def download_release():
     """Snapshot the pinned public release into the Volume and record file hashes."""
@@ -237,8 +271,7 @@ def _gpu_sampler(path, stop):
             stop.wait(5)
 
 
-@app.function(image=vllm_image, gpu="H200", cpu=8, memory=131072, timeout=90 * 60, **LIMITS)
-def serve_and_run(model_dir: str, label: str, run_id: str, clients: list[list[str]]):
+def _serve(model_dir, label, run_id, clients):
     """Serve one checkpoint, run each client in turn against it, stop the server and keep every log on the Volume."""
     out = Path(MOUNT) / "runs" / run_id / label
     out.mkdir(parents=True, exist_ok=False)
@@ -295,6 +328,25 @@ def serve_and_run(model_dir: str, label: str, run_id: str, clients: list[list[st
             (out / "run.json").write_text(json.dumps(record, indent=1))
             volume.commit()
     return record
+
+
+@app.function(image=vllm_image, gpu="H200", cpu=8, memory=131072, timeout=90 * 60, **LIMITS)
+def serve_and_run(model_dir: str, label: str, run_id: str, clients: list[list[str]]):
+    """One H200 at a time for sampling, screening and development checks."""
+    return _serve(model_dir, label, run_id, clients)
+
+
+@app.function(
+    image=vllm_image,
+    gpu="H200",
+    cpu=8,
+    memory=131072,
+    timeout=60 * 60,
+    **(LIMITS | {"max_containers": FINAL_CONTAINERS}),
+)
+def serve_final(model_dir: str, label: str, run_id: str, clients: list[list[str]]):
+    """The final comparison: one H200 per endpoint and inference seed, up to six at once."""
+    return _serve(model_dir, label, run_id, clients)
 
 
 def _run_logged(command, log_path, env=None, cwd=None):
@@ -493,6 +545,15 @@ def _development_clients():
     return [*_workbook_clients(12, 12, 12), _general_client()]
 
 
+def _final_clients(seed, protocol):
+    """Every final workbook at one inference seed. The first protocol seed's container also scores the sealed suite."""
+    final = ["--generation-seed", str(protocol["generation_seeds"]["final"])]
+    clients = [_episodes_client("final", seed, count=FINAL_PROJECTS, concurrency=24) + final]
+    if seed == protocol["workbook"]["seeds"][0]:
+        clients.append(["spreadsheets.sealed", "--data", SEALED, "--tokenizer", RELEASE])
+    return clients
+
+
 def _sampling_clients():
     """Candidates on every training state and the Tinker development slot, recorded for row selection."""
     return [
@@ -528,6 +589,10 @@ def main(
     if job == "download":
         sys.stdout.write(json.dumps(download_release.remote(), indent=1) + "\n")
         return
+    if job == "sealed":
+        for check in prepare_sealed.remote():
+            sys.stdout.write(json.dumps(check, indent=1) + "\n")
+        return
     if not run_id:
         raise SystemExit("--run-id is required")
     if job == "serve":
@@ -559,6 +624,19 @@ def main(
         if not label:
             raise SystemExit("--label is required")
         result = serve_and_run.remote(model_dir or RELEASE, label, run_id, _workbook_clients(first, count, 24))
+    elif job == "final":
+        if model_dir or label:
+            raise SystemExit("The final endpoints are fixed; pass only --seeds")
+        protocol = json.loads((ROOT / "protocol.json").read_text())
+        chosen = [int(s) for s in seeds.split(",")]
+        if len(set(chosen)) != len(chosen) or not set(chosen) <= set(protocol["workbook"]["seeds"]):
+            raise SystemExit("Choose distinct protocol inference seeds")
+        calls = [
+            serve_final.spawn(path, f"{name}-{seed}", run_id, _final_clients(seed, protocol))
+            for seed in chosen
+            for name, path in FINAL_ENDPOINTS.items()
+        ]
+        result = [call.get() for call in calls]
     elif job == "train":
         result = train.remote(run_id, config or "mini-tiny-lora.yaml", rows)
     elif job == "merge":

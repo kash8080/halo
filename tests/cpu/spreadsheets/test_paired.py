@@ -65,12 +65,21 @@ def test_general_pairs_by_id_and_counts_domains():
         {"kind": "general", "id": "b", "domain": "math", "correct": True, "stopped": True, "problem": None},
     ]
     report = compare_general(base, new)
+    intervals = {d: c.pop("interval_95") for d, c in report["by_domain"].items()}
     assert report["by_domain"] == {
         "math": {"base": 1, "new": 2, "wins": 1, "losses": 0, "n": 2},
         "tools": {"base": 1, "new": 0, "wins": 0, "losses": 1, "n": 1},
     }
+    assert intervals["tools"] == [-100.0, -100.0]
+    assert report["overall"]["base"] == 2 and report["overall"]["new"] == 2 and report["overall"]["n"] == 3
     assert report["truncated"] == {"base": 1, "new": 0}
     assert report["problems"] == {"base": 0, "new": 1}
+
+
+def test_general_refuses_missing_items():
+    row = {"kind": "general", "id": "a", "domain": "math", "correct": True, "stopped": True, "problem": None}
+    with pytest.raises(ValueError, match="pair"):
+        compare_general([row], [])
 
 
 if __name__ == "__main__":

@@ -4,7 +4,26 @@ import pytest
 
 pytest.importorskip("tml_renderers")
 
+from spreadsheets import episodes  # noqa: E402
 from spreadsheets.episodes import STOP, reply_tokens, summarize  # noqa: E402
+
+FINAL_SEED = str(episodes.PROTOCOL["generation_seeds"]["final"])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--split", "dev", "--generation-seed", FINAL_SEED],
+        ["--split", "train", "--generation-seed", FINAL_SEED],
+        ["--split", "final"],
+        ["--split", "final", "--generation-seed", FINAL_SEED, "--record"],
+    ],
+)
+def test_final_family_opens_only_as_the_unrecorded_final_split(argv, tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["episodes", "--tokenizer", str(tmp_path), "--out", str(tmp_path / "o"), *argv])
+    with pytest.raises(SystemExit, match="final|recorded"):
+        episodes.main()
+    assert not (tmp_path / "o").exists()
 
 
 def test_stop_token_restored_only_on_stop():
