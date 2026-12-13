@@ -1,0 +1,6 @@
+# Evaluation only. See general_sources.json for pinned Google strict checker sources.
+absl-py==2.3.1
+immutabledict==4.2.1
+langdetect==1.0.9
+nltk==3.9.2
+pyarrow==26.0.1

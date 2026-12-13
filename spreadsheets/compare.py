@@ -9,6 +9,8 @@ from spreadsheets.audit import audit, digest
 from spreadsheets.generate import generate
 from spreadsheets.traces import decision
 
+PROTOCOL = json.loads(Path(__file__).with_name("protocol.json").read_text())
+
 
 def build_comparison(seed):
     """Reserve both development subsets by index before drawing any mutations."""
@@ -37,7 +39,7 @@ def workbook_tools():
     return [
         tool_schema(
             "inspect",
-            "Read formulas, labels and recalculated values by sheet-qualified address.",
+            f"Read 1 to {MAX_READ} cells per call using exact sheet-qualified addresses. Split larger reads across calls.",
             {"cells": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_READ}},
         ),
         tool_schema(
@@ -51,14 +53,17 @@ def workbook_tools():
 
 def workbook_request(view):
     """Build the user request from a visible workbook view alone."""
+    visible = dict(view)
+    addresses = visible.pop("addresses")
+    visible["address_batches"] = [addresses[i : i + MAX_READ] for i in range(0, len(addresses), MAX_READ)]
     task = {
-        "workbook": view,
-        "rules": f"Use one tool call per turn. Finish within {MAX_TURNS} calls, including finish.",
+        "workbook": visible,
+        "rules": f"Use one tool call per turn. Inspect at most {MAX_READ} cells per call. Each address batch fits one inspect call. Finish within {MAX_TURNS} calls, including finish.",
     }
     return {
         "prompt": [{"role": "user", "content": _json(task)}],
         "tools": workbook_tools(),
-        "reasoning_effort": "high",
+        "reasoning_effort": PROTOCOL["workbook"]["reasoning_effort"],
     }
 
 

@@ -5,8 +5,8 @@ from collections import Counter
 
 import pytest
 
-from spreadsheets.actions import Workbook
-from spreadsheets.compare import build_comparison, build_row, last_weights
+from spreadsheets.actions import MAX_READ, MAX_TURNS, Workbook
+from spreadsheets.compare import PROTOCOL, build_comparison, build_row, last_weights, workbook_request
 from spreadsheets.generate import generate
 from spreadsheets.traces import decision
 
@@ -36,12 +36,16 @@ def test_visible_rows(subtests):
         row = build_row(case, trace)
         with subtests.test(i):
             assert row.keys() == {"prompt", "tools", "reasoning_effort"}
-            assert row["reasoning_effort"] == "high"
+            assert row["reasoning_effort"] == PROTOCOL["workbook"]["reasoning_effort"]
             schemas = json.loads(row["tools"])
             assert [t["function"]["name"] for t in schemas] == ["inspect", "write", "finish"]
             assert schemas[-1]["function"]["parameters"]["properties"] == {}
             book = Workbook(case)
-            assert json.loads(row["prompt"][0]["content"])["workbook"] == book.view()
+            visible = json.loads(row["prompt"][0]["content"])["workbook"]
+            batches = visible.pop("address_batches")
+            assert all(1 <= len(batch) <= MAX_READ for batch in batches)
+            visible["addresses"] = [address for batch in batches for address in batch]
+            assert visible == book.view()
             for index, message in enumerate(row["prompt"][1::2], 1):
                 (call,) = message["tool_calls"]
                 fn = call["function"]
@@ -56,6 +60,19 @@ def test_visible_rows(subtests):
     trace["view"]["hidden"] = case.scenarios
     with pytest.raises(ValueError, match="trace"):
         build_row(case, trace)
+
+
+def test_protocol():
+    request = workbook_request({"addresses": ["Sheet!A1"]})
+    rules = json.loads(request["prompt"][0]["content"])["rules"]
+    inspect = request["tools"][0]["function"]
+    caps = PROTOCOL["workbook"]
+    assert request["reasoning_effort"] == caps["reasoning_effort"] == "low"
+    assert inspect["parameters"]["properties"]["cells"]["maxItems"] == caps["max_read"] == MAX_READ
+    assert f"{MAX_READ} cells per call" in inspect["description"]
+    assert f"{MAX_READ} cells per call" in rules
+    assert caps["max_turns"] == MAX_TURNS and f"{MAX_TURNS} calls" in rules
+    assert caps["max_tokens_per_turn"] <= caps["max_generated"] < PROTOCOL["max_context"]
 
 
 def test_shifted_weights():

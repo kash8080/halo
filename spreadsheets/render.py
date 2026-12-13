@@ -9,7 +9,9 @@ from tml_renderers import chat, renderers
 from transformers import AutoTokenizer
 
 from spreadsheets.audit import digest
-from spreadsheets.compare import last_weights
+from spreadsheets.compare import PROTOCOL, last_weights
+
+EFFORTS = {"low": 0.2, "high": 0.9}
 
 
 def _flatten(spans):
@@ -43,7 +45,8 @@ def render(row, renderer, tokenizer, limit):
         raise ValueError("Example exceeds token budget")
     if tokens[-1:] != renderer.stop() or tokens[-1] != tokenizer.eos_token_id:
         raise ValueError("Bad sampling stop")
-    if renderer.tokenizer.decode(tokens).count("Thinking effort level: 0.9") != 1:
+    effort = EFFORTS[row["reasoning_effort"]]
+    if renderer.tokenizer.decode(tokens).count(f"Thinking effort level: {effort}") != 1:
         raise ValueError("Wrong thinking effort")
     hub_prefix, hub_tokens, mask = _hub(tokenizer, row)
     if hub_prefix != prefix or hub_tokens != tokens or last_weights(hub_prefix, hub_tokens, mask) != weights:
@@ -73,17 +76,21 @@ if __name__ == "__main__":
     parser.add_argument("--limit", type=int, default=8192)
     args = parser.parse_args()
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
-    renderer = renderers.Inkling2(effort=0.9)
+    engines = {key: renderers.Inkling2(effort=value) for key, value in EFFORTS.items()}
     if args.data.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError("Write data outside the checkout")
     audit = json.loads((args.data / "comparison.json").read_text())
     rows = (args.data / "rows.jsonl").read_text().splitlines()
     for split in ("tinker", "halo", "timing", "general"):
+        effort = PROTOCOL["general" if split == "general" else "workbook"]["reasoning_effort"]
+        renderer = engines[effort]
         lines = (args.data / f"{split}.jsonl").read_text().splitlines()
         if len(lines) != (64 if split == "general" else 12):
             raise ValueError(f"Wrong row count for {split}")
         for i, line in enumerate(lines):
             row = json.loads(line)
+            if row["reasoning_effort"] != effort:
+                raise ValueError("Request effort mismatch")
             if split != "general" and digest(row) != audit["splits"][split][i]["request_sha256"]:
                 raise ValueError("Request mismatch")
             messages = chat.OpenAIMessage.from_openai_chat_dicts(row["prompt"], row["tools"] or None)
@@ -102,6 +109,6 @@ if __name__ == "__main__":
             row = json.loads(line)
             if digest(row) != meta["row_sha256"]:
                 raise ValueError("Row mismatch")
-            datum, report = render(row, renderer, tokenizer, args.limit)
+            datum, report = render(row, engines[PROTOCOL["workbook"]["reasoning_effort"]], tokenizer, args.limit)
             stream.write(json.dumps(datum) + "\n")
             sys.stdout.write(json.dumps({"id": meta["id"], **report}) + "\n")
