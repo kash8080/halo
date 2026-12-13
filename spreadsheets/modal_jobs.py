@@ -321,6 +321,7 @@ def train(run_id: str, config: str, rows: str):
     threading.Thread(target=_gpu_sampler, args=(out / "gpu.jsonl", stop), daemon=True).start()
     env = {**os.environ, **HALO_ENV}
     overrides = [f"--model_name_or_path={RELEASE}", f"--output_dir={out / 'ckpt'}"]
+    config_path = CONFIGS / config
     try:
         if rows:
             record["splits"] = _run_logged(
@@ -332,17 +333,19 @@ def train(run_id: str, config: str, rows: str):
             if record["splits"]["rc"]:
                 raise RuntimeError("Saving the splits failed")
             count = len((Path(rows) / "train.jsonl").read_text().splitlines())
-            settings = yaml.safe_load((CONFIGS / config).read_text())
-            record["schedule"] = _schedule(count, settings["gradient_accumulation_steps"]) | {"train_rows": count}
-            overrides += [f"--dataset={out / 'dataset'}"]
-            overrides += [f"--{k}={v}" for k, v in record["schedule"].items() if k != "train_rows"]
+            settings = yaml.safe_load(config_path.read_text())
+            schedule = _schedule(count, settings["gradient_accumulation_steps"])
+            record["schedule"] = schedule | {"train_rows": count}
+            # Halo takes no CLI override for dataset, a str-or-list field, so the run gets its own copy of the config.
+            config_path = out / "config.yaml"
+            config_path.write_text(yaml.safe_dump(settings | schedule | {"dataset": str(out / "dataset")}))
         record["train"] = _run_logged(
             [
                 "python",
                 "-m",
                 "spreadsheets.halo_capture",
                 str(out / "capture.jsonl"),
-                str(CONFIGS / config),
+                str(config_path),
                 *overrides,
             ],
             out / "train.log",
