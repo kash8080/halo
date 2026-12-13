@@ -7,7 +7,9 @@ update this file in the same commit as the manifest, and state no number here th
 
 - Track: ft-inkling
 - Model: thinkingmachines/Inkling-2-Mini
-- Best-use tracks: none
+- Best-use tracks: modal (every GPU and CPU job ran on Modal; the writeup's "Platforms used" section says what and how much)
+- Writeup: https://huggingface.co/spaces/kash8080/inkling-2-mini-sheet-repair-writeup
+- Post on X: https://x.com/kash8080/status/2132164766684901420
 - Team lead: @kash8080
 - Branch of the public fork that holds the final code: work
 
