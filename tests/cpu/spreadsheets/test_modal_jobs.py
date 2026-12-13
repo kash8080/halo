@@ -1,5 +1,7 @@
 """Check which workbooks the Modal entry point sends to each endpoint."""
 
+import importlib.util
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -75,6 +77,14 @@ def test_final_refuses_other_models_and_seeds_before_serving(kwargs):
     with patch.object(jobs.serve_final, "spawn") as spawn, pytest.raises(SystemExit):
         jobs.main(job="final", run_id="s7", **kwargs)
     spawn.assert_not_called()
+
+
+def test_module_imports_without_its_sibling_files(tmp_path):
+    # Inside a Modal container the module sits alone, so reading a sibling file at import crash-loops every start.
+    copy = tmp_path / "modal_jobs.py"
+    copy.write_text(Path(jobs.__file__).read_text())
+    spec = importlib.util.spec_from_file_location("lonely_modal_jobs", copy)
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
 
 if __name__ == "__main__":

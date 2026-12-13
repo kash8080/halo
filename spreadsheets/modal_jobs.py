@@ -30,10 +30,8 @@ MOUNT = "/mnt/halo"
 RELEASE = f"{MOUNT}/models/mini-{REVISION[:7]}"
 CLIENT_LIB = "/opt/client-lib"
 ENGINE_PINS = "openpyxl==3.1.5 'formulas[excel]==1.3.4'"
-GENERAL_PINS = " ".join(
-    line for line in (ROOT / "requirements-general.txt").read_text().splitlines() if line and line[0] != "#"
-)
-CLIENT_PINS = f"tml-renderers==0.5.1 transformers==5.27.0 tokenizers==0.23.3 {ENGINE_PINS} {GENERAL_PINS}"
+GENERAL_REQUIREMENTS = "/opt/requirements-general.txt"
+CLIENT_PINS = f"tml-renderers==0.5.1 transformers==5.27.0 tokenizers==0.23.3 {ENGINE_PINS} -r {GENERAL_REQUIREMENTS}"
 READY_SECONDS = 20 * 60
 CONFIGS = Path("/opt/src/spreadsheets/configs")
 PORT = 8000
@@ -58,6 +56,8 @@ ENV = {
 vllm_image = (
     modal.Image.from_registry(VLLM_IMAGE)
     .entrypoint([])
+    # Copied at build time: the module also imports inside the container, where only the image's files exist.
+    .add_local_file(ROOT / "requirements-general.txt", GENERAL_REQUIREMENTS, copy=True)
     .run_commands(f"python3 -m pip install --no-cache-dir --target {CLIENT_LIB} {CLIENT_PINS}")
     .env({**ENV, "VLLM_SERVER_DEV_MODE": "0", "VLLM_ENFORCE_STRICT_TOOL_CALLING": "0"})
     .add_local_dir(ROOT, "/opt/src/spreadsheets", ignore=["__pycache__"])
