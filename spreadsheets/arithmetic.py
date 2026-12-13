@@ -5,7 +5,7 @@ import re
 
 _ADDRESS = r"[A-Z]\$?[1-9][0-9]?"
 _REF = rf"(?:[A-Z]+!)?\$?{_ADDRESS}"
-_TOKEN = re.compile(rf"\s*({_REF}|SUM|[0-9]+(?:\.[0-9]+)?|[-+*/(),:])", re.ASCII)
+_TOKEN = re.compile(rf"\s*({_REF}|SUM|ABS|[0-9]+(?:\.[0-9]+)?|[-+*/(),:])", re.ASCII)
 MAX_LENGTH = 160
 MAX_NESTING = 8
 
@@ -95,6 +95,10 @@ class _Expression:
             value = self._argument()
             while self._accept(","):
                 value += self._argument()
+        elif self._accept("ABS"):
+            if not self._accept("("):
+                raise FormulaError("Expected opening parenthesis")
+            value = abs(self._sum())
         elif self._accept("("):
             value = self._sum()
         elif self.tokens and self.tokens[-1][0].isdigit():

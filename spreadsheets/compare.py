@@ -44,7 +44,7 @@ def workbook_tools():
         ),
         tool_schema(
             "write",
-            "Replace one editable cell and recalculate. Use live formulas beginning with =. Supported operations are +, -, *, /, parentheses, A1 references, $ anchors and SUM over ranges.",
+            "Replace one editable cell and recalculate. Use live formulas beginning with =. Supported operations are +, -, *, /, parentheses, A1 references, $ anchors, SUM over ranges and ABS of one expression.",
             {"cell": {"type": "string"}, "value": {"type": ["string", "number"]}},
         ),
         tool_schema("finish", "Submit the workbook in its current state.", {}),

@@ -6,6 +6,7 @@ import pytest
 
 from spreadsheets.actions import Rejected, Workbook
 from spreadsheets.grading import grade
+from spreadsheets.prepare import verify_engine
 from spreadsheets.projects import loan
 
 
@@ -66,6 +67,17 @@ def test_broken_reference_is_ungraded():
 def test_model_errors():
     for bad in ("=B2", "=B1/0", "=Z9", "=#REF!", "=[other]Tab!A1", "=NOW()", "=1+", "text", "=A1", "=SUM(A1:Z99)"):
         assert grade(loan(), [write(bad), {"op": "finish"}]).status == "invalid_formula", bad
+
+
+def test_absolute_value():
+    case = loan()
+    finish = {"op": "finish"}
+    assert grade(case, [write("=ABS(-Inputs!B1)*abs(Inputs!$B$2 - 0)/12"), finish]).status == "pass"
+    assert grade(case, [write("=ABS(Inputs!B1*Inputs!B2)"), finish]).status == "wrong"
+    for bad in ("=ABS()", "=ABS(B1,B1)", "=ABS B1", "=ABS(Inputs!B1:B2)", "=ABSB1", "=ABS(B1"):
+        assert grade(case, [write(bad), finish]).status == "invalid_formula", bad
+    repaired = replace(case, repair={"Debt!B2": "=ABS(-Inputs!B1)*Inputs!B2/12"})
+    assert verify_engine([repaired], timeout=120) == 3
 
 
 def test_inspection_on_copy():
