@@ -15,10 +15,8 @@ from openpyxl import load_workbook
 
 from spreadsheets.arithmetic import recalculate
 from spreadsheets.audit import alternate, audit, controls, digest
-from spreadsheets.generate import generate
+from spreadsheets.generate import VERSION, generate
 from spreadsheets.traces import decision
-
-VERSION = 1
 
 
 def _xlsx(cells, path):

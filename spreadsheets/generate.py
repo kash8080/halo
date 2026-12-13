@@ -6,6 +6,7 @@ from string import ascii_uppercase
 
 from spreadsheets.projects import Project
 
+VERSION = 2
 _CATEGORIES = ("monthly", "sign", "range", "anchor", "cross_sheet", "clean")
 _LAYOUTS = {
     "train": (
@@ -62,12 +63,12 @@ def _layout(split, seed, index):
     return options[offset]
 
 
-def _project_values(split, inputs, rows, total, check, summaries, mode, window):
+def _project_values(split, inputs, rows, total, check, summaries, mode, window, signs):
     running = 0.0
     balance = inputs["Terms!B5"] if split in ("train", "timing") else None
     outputs = {total: 0.0}
     for i, (a, b, c, source, rate_cell, annual) in enumerate(rows, 2):
-        cost = abs(inputs[f"{source}!B{i}"])
+        cost = signs[source] * inputs[f"{source}!B{i}"]
         rate = inputs[rate_cell] / 12 if annual else inputs[rate_cell]
         if split == "train":
             outputs[a], outputs[b] = balance, balance * rate
@@ -153,8 +154,9 @@ def generate(split: str, seed: int, index: int) -> Project:
     first, last = window
     instruction = (
         f"{rng.choice(instructions)} Each {unit.lower()} lists the source for {expense.lower()}, "
-        f"contract tier and quote frequency. Deduct the magnitude of each {expense.lower()} "
-        f"regardless of sign. Report {subtotal.lower()} for {unit.lower()}s "
+        f"contract tier and quote frequency. Deduct each {expense.lower()} as its sheet records it. "
+        f"A sheet marked entered negative lists them as negative numbers, and an amount with the "
+        f"opposite sign is a credit. Report {subtotal.lower()} for {unit.lower()}s "
         f"{first} through {last} inclusive. Running figures start at 1."
     )
     orientation = "columns" if horizontal else "rows"
@@ -171,9 +173,7 @@ def generate(split: str, seed: int, index: int) -> Project:
         "Terms!A2": "Silver",
         "Terms!A3": "Gold",
         "Plan!A1": unit,
-        "Plan!B1": expense,
         "Prior!A1": unit,
-        "Prior!B1": expense,
         address(0, 0): f"{unit} / source / tier / frequency",
     }
     cells["Terms!B1"], cells["Terms!C1"] = rng.sample(["Annual", "Monthly"], 2)
@@ -194,6 +194,10 @@ def generate(split: str, seed: int, index: int) -> Project:
 
     for field, label in zip(order, labels, strict=True):
         cells[address(0, field)] = label
+    # Each source sheet states its own convention, so a plus sign is legitimate in some workbooks.
+    signs = {sheet: rng.choice((1, -1)) for sheet in ("Plan", "Prior")}
+    for sheet, sign in signs.items():
+        cells[f"{sheet}!B1"] = expense + (", entered negative" if sign < 0 else "")
     rows = []
     opening = "Terms!B5"
     for period in range(1, count + 1):
@@ -207,10 +211,9 @@ def generate(split: str, seed: int, index: int) -> Project:
         rows.append((a, b, c, source, rate_cell, annual))
         cells[address(period, 0)] = f"{period} / {source} / {cells[f'Terms!A{tier}']} / {frequency}"
         cells[f"Plan!A{i}"] = cells[f"Prior!A{i}"] = period
-        direction = rng.choice((1, -1))
         planned, prior = rng.sample(range(120, 751), 2)
-        cells[f"Plan!B{i}"], cells[f"Prior!B{i}"] = direction * planned, direction * prior
-        cost = ("-" if direction > 0 else "+") + f"{source}!B{i}"
+        cells[f"Plan!B{i}"], cells[f"Prior!B{i}"] = signs["Plan"] * planned, signs["Prior"] * prior
+        cost = ("-" if signs[source] > 0 else "+") + f"{source}!B{i}"
         rate = _quote(col, tier, annual, rng)
         if split in ("dev", "final"):
             cells[f"Plan!C{i}"] = rng.randint(300000, 900000)
@@ -244,7 +247,8 @@ def generate(split: str, seed: int, index: int) -> Project:
     cells[check] = f"{_subtotal(rows, column, 1, count)}-{total}"
     costs = {f"{row[3]}!B{i}": cells[f"{row[3]}!B{i}"] for i, row in enumerate(rows, 2)}
     changes = (
-        {**{k: v * 1.2 for k, v in rates.items()}, **{k: v * 0.9 for k, v in costs.items()}},
+        # Every cost turns into a credit, which separates signed formulas from magnitudes.
+        {**{k: v * 1.2 for k, v in rates.items()}, **{k: -0.9 * v for k, v in costs.items()}},
         {k: v * rng.uniform(0.4, 0.9) for k, v in rates.items()},
         {
             key: value * rng.uniform(1.01, 1.08)
@@ -257,7 +261,7 @@ def generate(split: str, seed: int, index: int) -> Project:
     if "Terms!B6" in cells:
         changes[2]["Terms!B6"] = 0.25
     expected = tuple(
-        _project_values(split, cells | change, rows, total, check, summaries, mode, window)
+        _project_values(split, cells | change, rows, total, check, summaries, mode, window, signs)
         for change in ({}, *changes)
     )
 

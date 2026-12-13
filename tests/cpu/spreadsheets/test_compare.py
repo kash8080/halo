@@ -73,7 +73,7 @@ def test_protocol():
     assert f"{MAX_READ} cells per call" in rules
     assert caps["max_turns"] == MAX_TURNS and f"{MAX_TURNS} calls" in rules
     assert caps["max_tokens_per_turn"] <= caps["max_generated"] < PROTOCOL["max_context"]
-    assert PROTOCOL["version"] == 2
+    assert PROTOCOL["version"] == 3
     assert "ABS" in request["tools"][1]["function"]["description"]
 
 

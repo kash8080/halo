@@ -6,7 +6,7 @@ from pathlib import Path
 
 from spreadsheets.actions import MAX_READ, MAX_TURNS, Workbook
 from spreadsheets.audit import audit, digest
-from spreadsheets.generate import generate
+from spreadsheets.generate import VERSION, generate
 from spreadsheets.traces import decision
 
 PROTOCOL = json.loads(Path(__file__).with_name("protocol.json").read_text())
@@ -116,7 +116,7 @@ def export(pilot, output):
     """Check the original control run and keep project metadata separate from prompts."""
     source = _load(pilot / "audit.json")
     verified = _load(pilot / "verified.json")
-    if verified["audit_sha256"] != digest(source) or source["version"] != 1:
+    if verified["audit_sha256"] != digest(source) or source["version"] != VERSION:
         raise ValueError("Unexpected pilot audit")
     seed = source["seed"]
     report = build_comparison(seed)

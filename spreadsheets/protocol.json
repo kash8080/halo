@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "base": "thinkingmachines/Inkling-2-Mini",
   "revision": "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
   "tokenizer_sha256": "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6",
