@@ -2,7 +2,8 @@
 
 Prompts are rendered locally with the pinned Inkling 2 renderer, checked against the release's chat template every turn,
 and sent as token IDs to /v1/completions. Replies are parsed locally, so vLLM's tool parser is not on the scoring path.
-Writes run.json, turns.jsonl, results.jsonl and summary.json under --out. Never writes reasoning or reply text.
+Writes run.json, turns.jsonl, results.jsonl and summary.json under --out. Reasoning and reply text are written only
+with --record, to traces.jsonl, and only for training states and the Tinker development slot.
 """
 
 import argparse
@@ -22,13 +23,19 @@ from tml_renderers import chat, renderers
 from transformers import AutoTokenizer
 
 from spreadsheets.actions import Rejected, Workbook
-from spreadsheets.compare import PROTOCOL, workbook_request
+from spreadsheets.compare import PROTOCOL, SLOTS, workbook_request
 from spreadsheets.generate import VERSION, generate
 from spreadsheets.grading import grade
 from spreadsheets.probes import build_probes, correct, probe_request
 
 EFFORTS = {"low": 0.2, "high": 0.9}
 STOP = PROTOCOL["stop_token_id"]
+
+
+def is_recordable(split, index):
+    """Only training states and the Tinker development slot may become training or validation rows."""
+    kind, indices = SLOTS["tinker"]
+    return split == "train" or (split == kind and index in indices)
 
 
 def sha256(value):
@@ -121,7 +128,7 @@ def episode(server, renderer, tokenizer, case, seed, log):
     book = Workbook(case)
     request = workbook_request(book.view())
     history = list(request["prompt"])
-    actions, writes, generated, end, rejected = [], [], 0, "turn_limit", None
+    actions, writes, replies, generated, end, rejected = [], [], [], 0, "turn_limit", None
     start = time.monotonic()
     for turn in range(cfg["max_turns"]):
         spans, parser = renderer.render_for_completion(
@@ -164,6 +171,7 @@ def episode(server, renderer, tokenizer, case, seed, log):
             break
         call["id"] = f"call_{turn}"
         history.append(message)
+        replies.append(tokens)
         action = {"op": name, **args}
         actions.append(action)
         if name == "write":
@@ -202,6 +210,7 @@ def episode(server, renderer, tokenizer, case, seed, log):
         "writes": writes,
         "rejected": rejected,
         "ops": [a["op"] for a in actions],
+        "trace": {"history": history, "replies": replies},
     }
 
 
@@ -288,16 +297,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tokenizer", required=True, help="directory holding the release's tokenizer files")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--split", default="timing", choices=("timing", "dev"))
+    parser.add_argument("--split", default="timing", choices=("timing", "dev", "train"))
     parser.add_argument("--generation-seed", type=int, default=PROTOCOL["generation_seeds"]["pilot"])
     parser.add_argument("--first", type=int, default=0)
     parser.add_argument("--count", type=int, default=12)
     parser.add_argument("--seed", type=int, default=PROTOCOL["workbook"]["seeds"][0])
     parser.add_argument("--general", action="store_true", help="also run the 64 development general prompts")
     parser.add_argument("--concurrency", type=int, default=12)
+    parser.add_argument("--record", action="store_true", help="also write each episode's messages and sampled IDs")
     args = parser.parse_args()
     if args.generation_seed == PROTOCOL["generation_seeds"]["final"]:
         raise SystemExit("The final family stays sealed until checkpoint freeze")
+    if args.record and not all(is_recordable(args.split, i) for i in range(args.first, args.first + args.count)):
+        raise SystemExit("Only training states and the Tinker development slot may be recorded")
     args.out.mkdir(parents=True, exist_ok=False)
     server = Server(os.environ["VLLM_SERVER_URL"])
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
@@ -318,11 +330,13 @@ def main():
         "inference_seed": args.seed,
         "general": len(probes),
         "concurrency": args.concurrency,
+        "record": args.record,
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
     (args.out / "run.json").write_text(json.dumps(run, indent=1))
     log = Log(args.out / "turns.jsonl")
     results_log = Log(args.out / "results.jsonl")
+    traces_log = Log(args.out / "traces.jsonl") if args.record else None
     start = time.monotonic()
     with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
         jobs = [pool.submit(episode, server, low, tokenizer, case, args.seed, log) for case in cases]
@@ -333,6 +347,10 @@ def main():
                 result = job.result()
             except Exception as exc:  # an infrastructure fault: kept and counted, never retried here
                 result = {"kind": "error", "error": repr(exc)[:500]}
+            trace = result.pop("trace", None)
+            if traces_log and trace:
+                keys = ("project", "category", "seed", "grade", "end", "turns", "generated")
+                traces_log(**{k: result[k] for k in keys}, **trace)
             results_log(**result)
             results.append(result)
     summary = summarize([r for r in results if r["kind"] != "error"], time.monotonic() - start)

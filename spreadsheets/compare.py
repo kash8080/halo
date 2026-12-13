@@ -12,21 +12,23 @@ from spreadsheets.traces import decision
 PROTOCOL = json.loads(Path(__file__).with_name("protocol.json").read_text())
 
 
+SLOTS = {
+    "train": ("train", range(48)),
+    "tinker": ("dev", range(12)),
+    "halo": ("dev", range(12, 24)),
+    "timing": ("timing", range(12)),
+}
+
+
 def build_comparison(seed):
     """Reserve both development subsets by index before drawing any mutations."""
-    slots = {
-        "train": ("train", range(48)),
-        "tinker": ("dev", range(12)),
-        "halo": ("dev", range(12, 24)),
-        "timing": ("timing", range(12)),
-    }
-    report = audit({name: [generate(split, seed, i) for i in indices] for name, (split, indices) in slots.items()})
+    report = audit({name: [generate(split, seed, i) for i in indices] for name, (split, indices) in SLOTS.items()})
     if report["overlaps"]:
         raise ValueError(f"Cross-split matches: {report['overlaps']}")
     return report
 
 
-def _json(value):
+def compact_json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
@@ -61,7 +63,7 @@ def workbook_request(view):
         "rules": f"Use one tool call per turn. Inspect at most {MAX_READ} cells per call. Each address batch fits one inspect call. Finish within {MAX_TURNS} calls, including finish.",
     }
     return {
-        "prompt": [{"role": "user", "content": _json(task)}],
+        "prompt": [{"role": "user", "content": compact_json(task)}],
         "tools": workbook_tools(),
         "reasoning_effort": PROTOCOL["workbook"]["reasoning_effort"],
     }
@@ -69,7 +71,7 @@ def workbook_request(view):
 
 def _call(action, index):
     args = dict(action)
-    function = {"name": args.pop("op"), "arguments": _json(args)}
+    function = {"name": args.pop("op"), "arguments": compact_json(args)}
     call = {"id": f"call_{index}", "type": "function", "function": function}
     return {"role": "assistant", "content": "", "tool_calls": [call]}
 
@@ -80,7 +82,7 @@ def build_row(case, trace):
         raise ValueError(f"Unexpected trace for {case.project_id}")
     row = workbook_request(trace["view"])
     # Arrow would union the argument properties across different tools.
-    row["tools"] = _json(row["tools"])
+    row["tools"] = compact_json(row["tools"])
     prompt = row["prompt"]
     for index, step in enumerate(trace["history"]):
         action = step["action"]
@@ -91,7 +93,7 @@ def build_row(case, trace):
                     "role": "tool",
                     "name": action["op"],
                     "tool_call_id": f"call_{index}",
-                    "content": _json(step["result"]),
+                    "content": compact_json(step["result"]),
                 },
             ]
         )
@@ -130,7 +132,7 @@ def export(pilot, output):
             if name != "train":
                 case = generate(split, seed, int(index))
                 request = workbook_request(Workbook(case).view())
-                requests.setdefault(name, []).append(_json(request))
+                requests.setdefault(name, []).append(compact_json(request))
                 row["request_sha256"] = digest(request)
     traces = [json.loads(line) for line in (pilot / "actions.jsonl").read_text().splitlines()]
     examples = []
@@ -140,7 +142,7 @@ def export(pilot, output):
         if meta != {"id": case.project_id, "action_sha256": digest(trace), "target": trace["target"]["op"]}:
             raise ValueError(f"Provenance mismatch for {case.project_id}")
         row = build_row(case, trace)
-        examples.append(_json(row))
+        examples.append(compact_json(row))
         actions.append({**meta, "row_sha256": digest(row)})
     report.update(version=source["version"], seed=seed, actions=actions, source_sha256=digest(source))
     if output.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
@@ -149,7 +151,7 @@ def export(pilot, output):
     for name, items in requests.items():
         (output / f"{name}.jsonl").write_text("\n".join(items) + "\n")
     (output / "rows.jsonl").write_text("\n".join(examples) + "\n")
-    (output / "comparison.json").write_text(_json(report) + "\n")
+    (output / "comparison.json").write_text(compact_json(report) + "\n")
 
 
 if __name__ == "__main__":

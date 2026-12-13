@@ -1,4 +1,4 @@
-"""Modal jobs for the Inkling-2-Mini serving, merge and timing checks.
+"""Modal jobs for Inkling-2-Mini episode sampling, Halo SFT, the streaming merge, serving and development evals.
 
 Images are pinned by digest. Every function runs with retries=0 and max_containers=1, a hard timeout and,
 for servers, an independent readiness deadline. Outputs go to the `halo-mini-repair` Volume.
@@ -6,6 +6,7 @@ for servers, an independent readiness deadline. Outputs go to the `halo-mini-rep
 
 import filecmp
 import json
+import math
 import os
 import shlex
 import shutil
@@ -17,6 +18,7 @@ import urllib.request
 from pathlib import Path
 
 import modal
+import yaml
 from huggingface_hub import snapshot_download
 
 ROOT = Path(__file__).resolve().parent
@@ -29,9 +31,14 @@ RELEASE = f"{MOUNT}/models/mini-{REVISION[:7]}"
 CLIENT_LIB = "/opt/client-lib"
 CLIENT_PINS = "tml-renderers==0.5.1 transformers==5.27.0 tokenizers==0.23.3 openpyxl==3.1.5 'formulas[excel]==1.3.4'"
 READY_SECONDS = 20 * 60
+CONFIGS = Path("/opt/src/spreadsheets/configs")
 PORT = 8000
 
-app = modal.App("halo-mini-step5")
+CANDIDATE_SEEDS = (401, 409, 419, 421)
+EPOCHS = 2
+SAVES = 3
+
+app = modal.App("halo-mini-repair")
 volume = modal.Volume.from_name("halo-mini-repair", create_if_missing=True, version=2)
 ENV = {
     "HF_HOME": f"{MOUNT}/hf",
@@ -294,25 +301,49 @@ def _run_logged(command, log_path, env=None, cwd=None):
 HALO_ENV = {"PYTHONPATH": "/workspace:/opt/src"}
 
 
-@app.function(image=halo_image, gpu="H200", cpu=8, memory=131072, timeout=60 * 60, **LIMITS)
-def train_tiny(run_id: str):
-    """Halo SFT with the collator capture, then reload the saved adapter in transformers on the same GPU."""
+def _schedule(rows, accumulation):
+    """Optimizer updates for EPOCHS passes over the rows, rounded up to SAVES evenly spaced saves."""
+    every = math.ceil(EPOCHS * math.ceil(rows / accumulation) / SAVES)
+    return {"max_steps": SAVES * every, "save_steps": every, "eval_steps": every}
+
+
+@app.function(image=halo_image, gpu="H200", cpu=8, memory=131072, timeout=120 * 60, **LIMITS)
+def train(run_id: str, config: str, rows: str):
+    """Halo SFT with the collator capture, then reload the last adapter in transformers on the same GPU.
+
+    With rows, a Volume directory holding train.jsonl and validation.jsonl, the splits are saved for Halo first and the
+    schedule follows the train row count.
+    """
     out = Path(MOUNT) / "runs" / run_id / "train"
     out.mkdir(parents=True, exist_ok=False)
-    record = {"image": HALO_IMAGE, "host": _host()}
+    record = {"image": HALO_IMAGE, "host": _host(), "config": config, "rows": rows}
     stop = threading.Event()
     threading.Thread(target=_gpu_sampler, args=(out / "gpu.jsonl", stop), daemon=True).start()
     env = {**os.environ, **HALO_ENV}
+    overrides = [f"--model_name_or_path={RELEASE}", f"--output_dir={out / 'ckpt'}"]
     try:
+        if rows:
+            record["splits"] = _run_logged(
+                ["python", "-m", "spreadsheets.splits", rows, str(out / "dataset")],
+                out / "splits.log",
+                env=env,
+                cwd="/opt/src",
+            )
+            if record["splits"]["rc"]:
+                raise RuntimeError("Saving the splits failed")
+            count = len((Path(rows) / "train.jsonl").read_text().splitlines())
+            settings = yaml.safe_load((CONFIGS / config).read_text())
+            record["schedule"] = _schedule(count, settings["gradient_accumulation_steps"]) | {"train_rows": count}
+            overrides += [f"--dataset={out / 'dataset'}"]
+            overrides += [f"--{k}={v}" for k, v in record["schedule"].items() if k != "train_rows"]
         record["train"] = _run_logged(
             [
                 "python",
                 "-m",
                 "spreadsheets.halo_capture",
                 str(out / "capture.jsonl"),
-                "/opt/src/spreadsheets/configs/mini-tiny-lora.yaml",
-                f"--model_name_or_path={RELEASE}",
-                f"--output_dir={out / 'ckpt'}",
+                str(CONFIGS / config),
+                *overrides,
             ],
             out / "train.log",
             env=env,
@@ -352,9 +383,11 @@ def train_tiny(run_id: str):
 @app.function(image=halo_image, cpu=8, memory=32768, timeout=45 * 60, **LIMITS)
 def merge(run_id: str, checkpoint: str):
     """Streaming merge into a fresh directory, restore the release's non-weight files, then verify bit for bit."""
-    out = Path(MOUNT) / "runs" / run_id / "merge"
+    out = Path(MOUNT) / "runs" / run_id / "merge" / checkpoint
     out.mkdir(parents=True, exist_ok=False)
     adapter = Path(MOUNT) / "runs" / run_id / "train" / "ckpt" / checkpoint
+    if not adapter.is_dir():
+        raise FileNotFoundError(f"No adapter at {adapter}")
     merged = out / "model"
     env = {**os.environ, **HALO_ENV}
     record = {"image": HALO_IMAGE, "adapter": str(adapter)}
@@ -391,6 +424,8 @@ def merge(run_id: str, checkpoint: str):
                 shutil.copy(path, target)
         for path in sorted(Path(RELEASE).rglob("*")):
             relative = path.relative_to(RELEASE)
+            if relative.parts[0] == ".cache":
+                continue
             if path.is_file() and len(relative.parts) > 1 and not (merged / relative).exists():
                 (merged / relative).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(path, merged / relative)
@@ -423,16 +458,46 @@ def _probe_client():
     return ["spreadsheets.serve_probe", "--tokenizer", RELEASE, "--artifacts", f"{MOUNT}/data/v3"]
 
 
+def _episodes_client(split, seed, first=0, count=12, record=False, concurrency=12):
+    args = ["spreadsheets.episodes", "--tokenizer", RELEASE, "--split", split, "--seed", str(seed)]
+    args += ["--first", str(first), "--count", str(count), "--concurrency", str(concurrency)]
+    return args + (["--record"] if record else [])
+
+
 def _timing_client(seed):
-    return ["spreadsheets.episodes", "--tokenizer", RELEASE, "--split", "timing", "--seed", str(seed)]
+    return _episodes_client("timing", seed)
 
 
 def _general_client():
     return ["spreadsheets.episodes", "--tokenizer", RELEASE, "--count", "0", "--general"]
 
 
+def _development_clients():
+    """The Halo development slot at every protocol seed, then the 64 development general prompts."""
+    seeds = json.loads((ROOT / "protocol.json").read_text())["workbook"]["seeds"]
+    return [*[_episodes_client("dev", seed, first=12) for seed in seeds], _general_client()]
+
+
+def _sampling_clients():
+    """Candidates on every training state and the Tinker development slot, recorded for row selection."""
+    return [
+        _episodes_client(split, seed, count=count, record=True, concurrency=24)
+        for seed in CANDIDATE_SEEDS
+        for split, count in (("train", 48), ("dev", 12))
+    ]
+
+
 @app.local_entrypoint()
-def main(job: str, run_id: str = "", checkpoint: str = "", model_dir: str = "", label: str = "", seeds: str = "307"):
+def main(
+    job: str,
+    run_id: str = "",
+    checkpoint: str = "",
+    model_dir: str = "",
+    label: str = "",
+    seeds: str = "307",
+    config: str = "",
+    rows: str = "",
+):
     if job == "probe":
         for name, fn in (("vllm", probe_vllm_image), ("halo", probe_halo_image)):
             sys.stdout.write(f"== {name}\n")
@@ -451,8 +516,15 @@ def main(job: str, run_id: str = "", checkpoint: str = "", model_dir: str = "", 
     if job == "serve":
         clients = [_probe_client(), *[_timing_client(int(s)) for s in seeds.split(",")], _general_client()]
         result = serve_and_run.remote(model_dir or RELEASE, label or "stock", run_id, clients)
+    elif job == "sample":
+        result = serve_and_run.remote(RELEASE, label or "stock", run_id, _sampling_clients() + _development_clients())
+    elif job == "eval":
+        if not model_dir:
+            raise SystemExit("--model-dir is required")
+        timing = [_timing_client(int(s)) for s in seeds.split(",")]
+        result = serve_and_run.remote(model_dir, label or "merged", run_id, [*_development_clients(), *timing])
     elif job == "train":
-        result = train_tiny.remote(run_id)
+        result = train.remote(run_id, config or "mini-tiny-lora.yaml", rows)
     elif job == "merge":
         result = merge.remote(run_id, checkpoint)
     else:

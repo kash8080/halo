@@ -1,0 +1,48 @@
+# Inkling-2-Mini workbook repair: rank-16 attention LoRA on verified stock episodes, one H200, EP1, experts frozen.
+# Each row is one assistant turn (reasoning and call) of a passing stock episode after its visible history.
+# spreadsheets/modal_jobs.py overrides model_name_or_path, dataset, output_dir, max_steps, save_steps and eval_steps
+# from the selected row count: three evenly spaced saves (early, middle, final), validation loss at each.
+
+model_name_or_path: /mnt/halo/models/mini-5703cc2
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+dataset: /mnt/halo/runs/s6/train/dataset
+conversation_field: prompt
+tools_field: tools
+reasoning_effort_field: reasoning_effort
+assistant_message_template: "<|message_model|>"
+train_on_completions_only: true
+train_on_last_assistant_only: true
+dataset_num_proc: 4
+
+packing: false
+max_length: 8192
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 3
+max_steps: 60
+seed: 211
+
+output_dir: /mnt/halo/runs/s6/train/ckpt
+save_strategy: steps
+save_steps: 20
+eval_strategy: steps
+eval_steps: 20
+logging_steps: 1
+report_to: none
+enable_efficiency_metrics: true
+generate_eval_examples: false
+log_decoded_samples: false
