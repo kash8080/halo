@@ -6,8 +6,6 @@ pytest.importorskip("tml_renderers")
 
 from spreadsheets.episodes import STOP, reply_tokens, summarize  # noqa: E402
 
-pytestmark = pytest.mark.cpu
-
 
 def test_stop_token_restored_only_on_stop():
     assert reply_tokens({"token_ids": [1, 2], "finish_reason": "stop"}) == ([1, 2, STOP], True)
@@ -55,3 +53,7 @@ def test_summary_counts_passes_and_clean_edits():
     assert summary["clean_write_attempts"] == 1
     assert summary["generated_tokens"] == 60
     assert summary["episode_p50"] == 2.5
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -1,0 +1,55 @@
+"""Check which workbooks the Modal entry point sends to each endpoint."""
+
+from unittest.mock import patch
+
+import pytest
+
+pytest.importorskip("modal")
+from spreadsheets import modal_jobs as jobs  # noqa: E402
+
+
+def test_collect_records_only_the_training_range_on_the_named_model():
+    with patch.object(jobs.serve_and_run, "remote", return_value={}) as serve:
+        jobs.main(
+            job="collect", run_id="second", label="teacher", model_dir="/merged", first=48, count=200, seeds="431,433"
+        )
+    model, label, run, clients = serve.call_args.args
+    assert (model, label, run) == ("/merged", "teacher", "second")
+    assert len(clients) == 2
+    for client, seed in zip(clients, ("431", "433"), strict=True):
+        assert client[-1] == "--record"
+        assert dict(zip(client[1:-1:2], client[2:-1:2], strict=True)) == {
+            "--tokenizer": jobs.RELEASE,
+            "--split": "train",
+            "--first": "48",
+            "--count": "200",
+            "--seed": seed,
+            "--concurrency": "24",
+        }
+
+
+@pytest.mark.parametrize("seeds", ["431,431", "431,307", "421", "317"])
+def test_collect_rejects_duplicate_or_reserved_seeds_before_serving(seeds):
+    with patch.object(jobs.serve_and_run, "remote", return_value={}) as serve, pytest.raises(SystemExit, match="seed"):
+        jobs.main(job="collect", run_id="second", model_dir="/merged", label="teacher", seeds=seeds)
+    serve.assert_not_called()
+
+
+def test_screen_matches_the_incumbent_batches_without_opening_fresh_dev():
+    with patch.object(jobs.serve_and_run, "remote", return_value={}) as serve:
+        jobs.main(job="screen", run_id="second", label="challenger", model_dir="/merged", seeds="307,311")
+    model, label, run, clients = serve.call_args.args
+    assert (model, label, run) == ("/merged", "challenger", "second")
+    assert sum("--general" in c for c in clients) == 1
+    assert all("--record" not in c for c in clients)
+    keys = ("--split", "--first", "--count", "--seed", "--concurrency")
+    batches = [tuple(c[c.index(k) + 1] for k in keys) for c in clients if "--general" not in c]
+    assert batches == [
+        *(("dev", "12", "12", s, "12") for s in ("307", "311", "313")),
+        *(("dev", "24", "48", s, "24") for s in ("307", "311", "313")),
+        *(("timing", "0", "12", s, "12") for s in ("307", "311")),
+    ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

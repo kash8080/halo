@@ -29,7 +29,8 @@ REVISION = "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c"
 MOUNT = "/mnt/halo"
 RELEASE = f"{MOUNT}/models/mini-{REVISION[:7]}"
 CLIENT_LIB = "/opt/client-lib"
-CLIENT_PINS = "tml-renderers==0.5.1 transformers==5.27.0 tokenizers==0.23.3 openpyxl==3.1.5 'formulas[excel]==1.3.4'"
+ENGINE_PINS = "openpyxl==3.1.5 'formulas[excel]==1.3.4'"
+CLIENT_PINS = f"tml-renderers==0.5.1 transformers==5.27.0 tokenizers==0.23.3 {ENGINE_PINS}"
 READY_SECONDS = 20 * 60
 CONFIGS = Path("/opt/src/spreadsheets/configs")
 PORT = 8000
@@ -114,11 +115,17 @@ def probe_vllm_image():
 @app.function(image=vllm_image, cpu=4, memory=16384, timeout=30 * 60, **LIMITS)
 def grader_tests():
     """CPU only: the spreadsheet tests, grader and recalculation engine inside the serving image's client stack."""
-    install = _sh("python3 -m pip install --no-cache-dir --target /tmp/pytest-lib pytest==9.2.0")
-    env = {**_client_env(), "PYTHONPATH": f"{CLIENT_LIB}:/opt/src:/tmp/pytest-lib"}
+    # The isolated engine verifier runs with -I and cannot import dependencies from PYTHONPATH.
+    python = "/tmp/grader-env/bin/python"
+    install = _sh(
+        f"python3 -m venv --system-site-packages /tmp/grader-env && "
+        f"{python} -m pip install --no-cache-dir pytest==9.2.0 modal==1.6.2 {ENGINE_PINS}"
+    )
+    if install["rc"]:
+        raise RuntimeError(install["err"])
     tests = subprocess.run(
         [
-            "python3",
+            python,
             "-m",
             "pytest",
             "-q",
@@ -128,7 +135,7 @@ def grader_tests():
             "ignore::pytest.PytestUnknownMarkWarning",
             "/opt/src/grader_tests",
         ],
-        env=env,
+        env=_client_env(),
         cwd="/opt/src",
         capture_output=True,
         text=True,
@@ -528,11 +535,26 @@ def main(
         result = serve_and_run.remote(model_dir or RELEASE, label or "stock", run_id, clients)
     elif job == "sample":
         result = serve_and_run.remote(RELEASE, label or "stock", run_id, _sampling_clients() + _development_clients())
-    elif job == "eval":
+    elif job == "collect":
+        if not model_dir or not label:
+            raise SystemExit("Collect requires --model-dir and --label")
+        candidates = [int(s) for s in seeds.split(",")]
+        protocol = json.loads((ROOT / "protocol.json").read_text())
+        reserved = {*CANDIDATE_SEEDS, *protocol["workbook"]["seeds"], protocol["general"]["seed"]}
+        if len(set(candidates)) != len(candidates) or reserved.intersection(candidates):
+            raise SystemExit("Choose distinct candidate seeds outside the stock and evaluation sets")
+        if first < 0 or count < 1:
+            raise SystemExit("Choose a nonnegative first index and a positive count")
+        clients = [_episodes_client("train", s, first, count, record=True, concurrency=24) for s in candidates]
+        result = serve_and_run.remote(model_dir, label, run_id, clients)
+    elif job in ("eval", "screen"):
         if not model_dir:
             raise SystemExit("--model-dir is required")
         timing = [_timing_client(int(s)) for s in seeds.split(",")]
-        result = serve_and_run.remote(model_dir, label or "merged", run_id, [*_development_clients(), *timing])
+        clients = _development_clients()
+        if job == "screen":
+            clients.extend(_workbook_clients(24, 48, 24))
+        result = serve_and_run.remote(model_dir, label or "merged", run_id, clients + timing)
     elif job == "confirm":
         if not label:
             raise SystemExit("--label is required")

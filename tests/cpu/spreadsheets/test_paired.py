@@ -4,8 +4,6 @@ import pytest
 
 from spreadsheets.paired import compare_episodes, compare_general, project_interval
 
-pytestmark = pytest.mark.cpu
-
 
 def _episode(project, seed, grade, clean_write=False, category="monthly", end="finished"):
     return {
@@ -73,3 +71,7 @@ def test_general_pairs_by_id_and_counts_domains():
     }
     assert report["truncated"] == {"base": 1, "new": 0}
     assert report["problems"] == {"base": 0, "new": 1}
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
