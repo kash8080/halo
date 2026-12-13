@@ -1,8 +1,10 @@
 """Paired comparison matches episodes by project and seed and resamples projects with their seeds together."""
 
+import json
+
 import pytest
 
-from spreadsheets.paired import compare_episodes, compare_general, project_interval
+from spreadsheets.paired import compare_episodes, compare_general, project_interval, results
 
 
 def _episode(project, seed, grade, clean_write=False, category="monthly", end="finished"):
@@ -80,6 +82,22 @@ def test_general_refuses_missing_items():
     row = {"kind": "general", "id": "a", "domain": "math", "correct": True, "stopped": True, "problem": None}
     with pytest.raises(ValueError, match="pair"):
         compare_general([row], [])
+
+
+def test_results_reads_episodes_and_sealed_clients_across_folders(tmp_path):
+    def client(folder, run, rows):
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text(json.dumps(run))
+        (folder / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    final = {"split": "final", "generation_seed": 107, "projects": ["final-107-0"]}
+    general = {"kind": "general", "id": "a", "domain": "math", "correct": True, "stopped": True, "problem": None}
+    client(tmp_path / "s-307" / "client-0", final, [_episode("final-107-0", 307, "pass")])
+    client(tmp_path / "s-307" / "client-1", {"items": 1}, [general])
+    client(tmp_path / "s-311" / "client-0", final, [_episode("final-107-0", 311, "wrong")])
+    folders = [tmp_path / "s-307", tmp_path / "s-311"]
+    assert [r["seed"] for r in results(folders, "episode", "final", 0)] == [307, 311]
+    assert results(folders, "general", "", 0) == [general]
 
 
 if __name__ == "__main__":

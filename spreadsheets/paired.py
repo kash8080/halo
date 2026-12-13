@@ -93,12 +93,14 @@ def compare_general(base, new):
     }
 
 
-def _results(folders, kind, split, first):
+def results(folders, kind, split, first):
+    """Rows of one kind from every client folder; episodes only from the client that ran the named slot."""
     rows = []
     for client in sorted(c for folder in folders for c in folder.glob("client-*")):
         run = json.loads((client / "run.json").read_text())
+        # Sealed-suite clients run no split.
         if kind == "episode" and (
-            run["split"] != split or run["projects"][:1] != [f"{split}-{run['generation_seed']}-{first}"]
+            run.get("split") != split or run["projects"][:1] != [f"{split}-{run['generation_seed']}-{first}"]
         ):
             continue
         rows += [r for r in map(json.loads, (client / "results.jsonl").read_text().splitlines()) if r["kind"] == kind]
@@ -114,10 +116,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     report = {
         "episodes": compare_episodes(
-            _results(args.base, "episode", args.split, args.first),
-            _results(args.new, "episode", args.split, args.first),
+            results(args.base, "episode", args.split, args.first),
+            results(args.new, "episode", args.split, args.first),
         ),
-        "general": compare_general(_results(args.base, "general", "", 0), _results(args.new, "general", "", 0)),
-        "errors": {"base": len(_results(args.base, "error", "", 0)), "new": len(_results(args.new, "error", "", 0))},
+        "general": compare_general(results(args.base, "general", "", 0), results(args.new, "general", "", 0)),
+        "errors": {"base": len(results(args.base, "error", "", 0)), "new": len(results(args.new, "error", "", 0))},
     }
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
