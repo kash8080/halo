@@ -475,10 +475,15 @@ def _general_client():
     return ["spreadsheets.episodes", "--tokenizer", RELEASE, "--count", "0", "--general"]
 
 
+def _workbook_clients(first, count, concurrency):
+    """Development workbooks first..first+count at every protocol seed."""
+    seeds = json.loads((ROOT / "protocol.json").read_text())["workbook"]["seeds"]
+    return [_episodes_client("dev", seed, first=first, count=count, concurrency=concurrency) for seed in seeds]
+
+
 def _development_clients():
     """The Halo development slot at every protocol seed, then the 64 development general prompts."""
-    seeds = json.loads((ROOT / "protocol.json").read_text())["workbook"]["seeds"]
-    return [*[_episodes_client("dev", seed, first=12) for seed in seeds], _general_client()]
+    return [*_workbook_clients(12, 12, 12), _general_client()]
 
 
 def _sampling_clients():
@@ -500,6 +505,8 @@ def main(
     seeds: str = "307",
     config: str = "",
     rows: str = "",
+    first: int = 24,
+    count: int = 48,
 ):
     if job == "probe":
         for name, fn in (("vllm", probe_vllm_image), ("halo", probe_halo_image)):
@@ -526,6 +533,10 @@ def main(
             raise SystemExit("--model-dir is required")
         timing = [_timing_client(int(s)) for s in seeds.split(",")]
         result = serve_and_run.remote(model_dir, label or "merged", run_id, [*_development_clients(), *timing])
+    elif job == "confirm":
+        if not label:
+            raise SystemExit("--label is required")
+        result = serve_and_run.remote(model_dir or RELEASE, label, run_id, _workbook_clients(first, count, 24))
     elif job == "train":
         result = train.remote(run_id, config or "mini-tiny-lora.yaml", rows)
     elif job == "merge":
