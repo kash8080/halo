@@ -1,0 +1,48 @@
+{
+ "server": "http://127.0.0.1:8000",
+ "model": "stock-307",
+ "protocol": {
+  "version": 3,
+  "base": "thinkingmachines/Inkling-2-Mini",
+  "revision": "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
+  "tokenizer_sha256": "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6",
+  "tokenizer_config_sha256": "bf09342d285139fd37ce10c70878af1d52cb390e9901e10248654293a80ee636",
+  "chat_template_sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+  "generation_seeds": {
+   "pilot": 103,
+   "final": 107
+  },
+  "training_seed": 211,
+  "stop_token_id": 200006,
+  "max_context": 8192,
+  "workbook": {
+   "reasoning_effort": "low",
+   "seeds": [
+    307,
+    311,
+    313
+   ],
+   "temperature": 1.0,
+   "top_p": 1.0,
+   "max_turns": 16,
+   "max_read": 16,
+   "max_calls_per_turn": 1,
+   "max_tokens_per_turn": 2048,
+   "max_generated": 4096
+  },
+  "general": {
+   "reasoning_effort": "high",
+   "seed": 317,
+   "temperature": 0.0,
+   "top_p": 1.0,
+   "max_generated": 1024
+  },
+  "max_transport_retries": 1,
+  "model_retries": 0
+ },
+ "suite_sha256": "90eaaf9b7b09e09c546686a41dc242f6338a4fcbefea2127cfe701afdf701239",
+ "prefix_sha256": "97e8e942900415fa824dd0e22680db8eadad298e88228f90477257871b27266c",
+ "items": 256,
+ "concurrency": 64,
+ "started": "2026-12-13T13:31:24+0000"
+}

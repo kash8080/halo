@@ -79,6 +79,25 @@ def test_final_refuses_other_models_and_seeds_before_serving(kwargs):
     spawn.assert_not_called()
 
 
+def test_rehearsal_scores_stock_and_released_or_one_retrained_model_on_a_fresh_seed():
+    with patch.object(jobs.rehearse_eval, "spawn") as spawn:
+        jobs.main(job="rehearse-eval", run_id="s8", seeds="307", generation=109)
+        jobs.main(job="rehearse-eval", run_id="s8", seeds="307", generation=109, model_dir="/retrained")
+    calls = [c.args for c in spawn.call_args_list]
+    assert calls == [
+        ("s8", "stock-109-307", jobs.MODEL, 307, 109),
+        ("s8", "released-109-307", jobs.FINAL_ENDPOINTS["ckpt-354"], 307, 109),
+        ("s8", "retrained-109-307", "/retrained", 307, 109),
+    ]
+
+
+@pytest.mark.parametrize("generation", [0, 103, 107])
+def test_rehearsal_refuses_recorded_generation_seeds(generation):
+    with patch.object(jobs.rehearse_eval, "spawn") as spawn, pytest.raises(SystemExit, match="fresh"):
+        jobs.main(job="rehearse-eval", run_id="s8", seeds="307", generation=generation)
+    spawn.assert_not_called()
+
+
 def test_module_imports_without_its_sibling_files(tmp_path):
     # Inside a Modal container the module sits alone, so reading a sibling file at import crash-loops every start.
     copy = tmp_path / "modal_jobs.py"

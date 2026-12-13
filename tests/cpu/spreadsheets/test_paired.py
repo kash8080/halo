@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from spreadsheets.paired import compare_episodes, compare_general, project_interval, results
+from spreadsheets.paired import compare_episodes, compare_general, general_results, project_interval, results
 
 
 def _episode(project, seed, grade, clean_write=False, category="monthly", end="finished"):
@@ -98,6 +98,20 @@ def test_results_reads_episodes_and_sealed_clients_across_folders(tmp_path):
     folders = [tmp_path / "s-307", tmp_path / "s-311"]
     assert [r["seed"] for r in results(folders, "episode", "final", 0)] == [307, 311]
     assert results(folders, "general", "", 0) == [general]
+
+
+def test_general_comes_from_the_first_folder_that_ran_it(tmp_path):
+    def client(folder, rows):
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text(json.dumps({"items": len(rows)}))
+        (folder / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    row = {"kind": "general", "id": "a", "domain": "math", "stopped": True, "problem": None}
+    client(tmp_path / "s-311" / "client-1", [row | {"correct": False}])
+    client(tmp_path / "s-307" / "client-1", [row | {"correct": True}])
+    (tmp_path / "s-313").mkdir()
+    folders = [tmp_path / "s-313", tmp_path / "s-307", tmp_path / "s-311"]
+    assert general_results(folders) == [row | {"correct": True}]
 
 
 if __name__ == "__main__":

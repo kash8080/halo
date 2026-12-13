@@ -1,0 +1,125 @@
+{
+ "episodes": {
+  "pairs": 96,
+  "projects": 96,
+  "base_pass": 33,
+  "new_pass": 48,
+  "wins": 29,
+  "losses": 14,
+  "ties": 53,
+  "points": 15.625,
+  "interval_95": [
+   2.1,
+   28.1
+  ],
+  "per_seed": {
+   "307": {
+    "base": 33,
+    "new": 48
+   }
+  },
+  "clean_write_attempts": {
+   "base": 1,
+   "new": 5
+  },
+  "grades": {
+   "base": {
+    "malformed": 45,
+    "wrong": 16,
+    "pass": 33,
+    "clean_edit": 1,
+    "protected": 1
+   },
+   "new": {
+    "pass": 48,
+    "malformed": 14,
+    "wrong": 28,
+    "clean_edit": 5,
+    "protected": 1
+   }
+  },
+  "ends": {
+   "base": {
+    "rejected": 31,
+    "finished": 50,
+    "truncated": 15
+   },
+   "new": {
+    "finished": 81,
+    "rejected": 13,
+    "truncated": 2
+   }
+  }
+ },
+ "general": {
+  "overall": {
+   "base": 149,
+   "new": 158,
+   "wins": 14,
+   "losses": 5,
+   "n": 256,
+   "interval_95": [
+    0.4,
+    6.6
+   ]
+  },
+  "by_domain": {
+   "instruction": {
+    "base": 24,
+    "new": 32,
+    "wins": 10,
+    "losses": 2,
+    "n": 64,
+    "interval_95": [
+     3.1,
+     23.4
+    ]
+   },
+   "knowledge": {
+    "base": 36,
+    "new": 36,
+    "wins": 1,
+    "losses": 1,
+    "n": 64,
+    "interval_95": [
+     -4.7,
+     4.7
+    ]
+   },
+   "math": {
+    "base": 59,
+    "new": 59,
+    "wins": 2,
+    "losses": 2,
+    "n": 64,
+    "interval_95": [
+     -6.2,
+     6.2
+    ]
+   },
+   "tools": {
+    "base": 30,
+    "new": 31,
+    "wins": 1,
+    "losses": 0,
+    "n": 64,
+    "interval_95": [
+     0.0,
+     4.7
+    ]
+   }
+  },
+  "truncated": {
+   "base": 69,
+   "new": 60
+  },
+  "problems": {
+   "base": 0,
+   "new": 0
+  }
+ },
+ "errors": {
+  "base": 0,
+  "new": 0
+ }
+}

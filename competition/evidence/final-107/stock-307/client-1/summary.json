@@ -1,0 +1,19 @@
+{
+ "wall_seconds": 43.0,
+ "episodes": 0,
+ "general": 256,
+ "general_correct": 151,
+ "general_parity": 253,
+ "general_truncated": 66,
+ "general_tokens": {
+  "prompt": 48831,
+  "generated": 128487
+ },
+ "general_by_domain": {
+  "instruction": "26/64",
+  "knowledge": "35/64",
+  "math": "61/64",
+  "tools": "29/64"
+ },
+ "errors": 0
+}

@@ -5,9 +5,11 @@ import pytest
 pytest.importorskip("tml_renderers")
 
 from spreadsheets import episodes  # noqa: E402
-from spreadsheets.episodes import STOP, reply_tokens, summarize  # noqa: E402
+from spreadsheets.episodes import STOP, audit_final, reply_tokens, summarize  # noqa: E402
+from spreadsheets.generate import generate  # noqa: E402
 
 FINAL_SEED = str(episodes.PROTOCOL["generation_seeds"]["final"])
+PILOT_SEED = str(episodes.PROTOCOL["generation_seeds"]["pilot"])
 
 
 @pytest.mark.parametrize(
@@ -16,14 +18,29 @@ FINAL_SEED = str(episodes.PROTOCOL["generation_seeds"]["final"])
         ["--split", "dev", "--generation-seed", FINAL_SEED],
         ["--split", "train", "--generation-seed", FINAL_SEED],
         ["--split", "final"],
+        ["--split", "final", "--generation-seed", PILOT_SEED],
         ["--split", "final", "--generation-seed", FINAL_SEED, "--record"],
+        ["--split", "final", "--generation-seed", "211", "--record"],
     ],
 )
-def test_final_family_opens_only_as_the_unrecorded_final_split(argv, tmp_path, monkeypatch):
+def test_final_family_never_opens_at_the_pilot_seed_or_recorded(argv, tmp_path, monkeypatch):
     monkeypatch.setattr("sys.argv", ["episodes", "--tokenizer", str(tmp_path), "--out", str(tmp_path / "o"), *argv])
-    with pytest.raises(SystemExit, match="final|recorded"):
+    with pytest.raises(SystemExit, match="final|pilot|recorded"):
         episodes.main()
     assert not (tmp_path / "o").exists()
+
+
+def test_fresh_final_seed_is_screened_against_every_recorded_slot():
+    report = audit_final([generate("final", 211, i) for i in range(6)])
+    assert report["overlaps"] == []
+    assert {pair for pair in report["max_jaccard"] if pair.endswith("/final")} == {
+        f"{split}/final" for split in episodes.RECORDED
+    }
+
+
+def test_final_audit_refuses_a_recorded_workbook():
+    with pytest.raises(SystemExit, match="overlap"):
+        audit_final([generate("dev", int(PILOT_SEED), episodes.RECORDED["dev"] - 1)])
 
 
 def test_stop_token_restored_only_on_stop():

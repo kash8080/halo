@@ -19,7 +19,7 @@ from pathlib import Path
 
 import modal
 import yaml
-from huggingface_hub import snapshot_download
+from huggingface_hub import HfApi, snapshot_download
 
 ROOT = Path(__file__).resolve().parent
 HALO_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:3defddf3fa00265119fd36cb1914f045ac9ea94c78027fb5acd050e0c30eb112"
@@ -45,6 +45,9 @@ SAVES = 3
 FINAL_ENDPOINTS = {"stock": RELEASE, "ckpt-354": f"{MOUNT}/runs/s6r2/merge/checkpoint-354/model"}
 FINAL_PROJECTS = 96
 FINAL_CONTAINERS = 6
+REHEARSAL_CONTAINERS = 3
+RELEASE_REPO = "kash8080/Inkling-2-Mini-sheet-repair"
+RELEASE_ADAPTER = f"{MOUNT}/runs/s6r2/train/ckpt/checkpoint-354"
 
 app = modal.App("halo-mini-repair")
 volume = modal.Volume.from_name("halo-mini-repair", create_if_missing=True, version=2)
@@ -62,6 +65,13 @@ vllm_image = (
     .env({**ENV, "VLLM_SERVER_DEV_MODE": "0", "VLLM_ENFORCE_STRICT_TOOL_CALLING": "0"})
     .add_local_dir(ROOT, "/opt/src/spreadsheets", ignore=["__pycache__"])
     .add_local_dir(ROOT.parent / "tests/cpu/spreadsheets", "/opt/src/grader_tests", ignore=["__pycache__"])
+)
+# The judges' serving setup: the pinned image and the checkout, nothing preinstalled.
+judge_vllm_image = (
+    modal.Image.from_registry(VLLM_IMAGE)
+    .entrypoint([])
+    .env({**ENV, "HF_HOME": "/tmp/hf"})
+    .add_local_dir(ROOT, "/opt/src/spreadsheets", ignore=["__pycache__"])
 )
 halo_image = (
     modal.Image.from_registry(HALO_IMAGE)
@@ -516,6 +526,70 @@ def merge(run_id: str, checkpoint: str):
     return record
 
 
+@app.function(image=halo_image, gpu="H200", cpu=8, memory=131072, timeout=150 * 60, **LIMITS)
+def rehearse_train(run_id: str, rows: str):
+    """The judges' training command from the Halo checkout root, with the rows from the Volume."""
+    out = Path(MOUNT) / "runs" / run_id / "train"
+    argv = ["python", "-m", "spreadsheets.train", "--rows", rows, "--out", str(out)]
+    record = _run_logged(argv, f"/tmp/{run_id}-train.log", env={**os.environ, **HALO_ENV}, cwd="/workspace")
+    volume.commit()
+    return record
+
+
+@app.function(
+    image=judge_vllm_image,
+    gpu="H200",
+    cpu=8,
+    memory=131072,
+    timeout=90 * 60,
+    **(LIMITS | {"max_containers": REHEARSAL_CONTAINERS}),
+)
+def rehearse_eval(run_id: str, label: str, model: str, seed: int, generation_seed: int):
+    """The judges' eval command on one GPU, with its own client install in the container's /tmp."""
+    out = Path(MOUNT) / "runs" / run_id / label
+    argv = ["python3", "-m", "spreadsheets.evaluate", "--model", model, "--seed", str(seed)]
+    argv += ["--generation-seed", str(generation_seed), "--out", str(out)]
+    record = _run_logged(argv, f"/tmp/{run_id}-{label}.log", cwd="/opt/src")
+    volume.commit()
+    return record
+
+
+@app.function(
+    image=vllm_image, cpu=4, memory=16384, timeout=90 * 60, secrets=[modal.Secret.from_name("huggingface")], **LIMITS
+)
+def publish_model():
+    """Upload the frozen merged model and its adapter to the release repo, keeping the repo's own model card."""
+    api = HfApi()
+    if api.whoami()["name"] != RELEASE_REPO.split("/")[0]:
+        raise RuntimeError("The huggingface secret belongs to another account")
+    skip = ["README.md", ".gitattributes", ".cache/**"]
+    model = FINAL_ENDPOINTS["ckpt-354"]
+    api.upload_folder(repo_id=RELEASE_REPO, folder_path=model, ignore_patterns=skip, commit_message="Merged weights")
+    adapter = ["adapter_model.safetensors", "adapter_config.json"]
+    api.upload_folder(
+        repo_id=RELEASE_REPO,
+        folder_path=RELEASE_ADAPTER,
+        path_in_repo="adapter",
+        allow_patterns=adapter,
+        commit_message="LoRA adapter",
+    )
+    remote = {f.rfilename: f for f in api.model_info(RELEASE_REPO, files_metadata=True).siblings}
+    local = {**{p.name: p for p in Path(model).iterdir() if p.is_file()}}
+    local |= {f"adapter/{name}": Path(RELEASE_ADAPTER) / name for name in adapter}
+    checks = {}
+    for name, path in sorted(local.items()):
+        if name in skip:
+            continue
+        entry = remote.get(name)
+        lfs = entry and entry.lfs
+        expected = _sh(f"sha256sum {shlex.quote(str(path))}")["out"].split()[0] if lfs else None
+        checks[name] = {
+            "size_ok": bool(entry) and entry.size == path.stat().st_size,
+            "sha256_ok": None if not lfs else lfs.sha256 == expected,
+        }
+    return {"repo": RELEASE_REPO, "sha": api.model_info(RELEASE_REPO).sha, "checks": checks}
+
+
 def _probe_client():
     return ["spreadsheets.serve_probe", "--tokenizer", RELEASE, "--artifacts", f"{MOUNT}/data/v3"]
 
@@ -575,6 +649,7 @@ def main(
     rows: str = "",
     first: int = 24,
     count: int = 48,
+    generation: int = 0,
 ):
     if job == "probe":
         for name, fn in (("vllm", probe_vllm_image), ("halo", probe_halo_image)):
@@ -635,6 +710,25 @@ def main(
             serve_final.spawn(path, f"{name}-{seed}", run_id, _final_clients(seed, protocol))
             for seed in chosen
             for name, path in FINAL_ENDPOINTS.items()
+        ]
+        result = [call.get() for call in calls]
+    elif job == "publish":
+        result = publish_model.remote()
+    elif job == "rehearse-train":
+        if not rows:
+            raise SystemExit("--rows is required")
+        result = rehearse_train.remote(run_id, rows)
+    elif job == "rehearse-eval":
+        protocol = json.loads((ROOT / "protocol.json").read_text())
+        if generation <= 0 or generation in protocol["generation_seeds"].values():
+            raise SystemExit("Rehearse on a fresh generation seed")
+        endpoints = (
+            {"retrained": model_dir} if model_dir else {"stock": MODEL, "released": FINAL_ENDPOINTS["ckpt-354"]}
+        )
+        calls = [
+            rehearse_eval.spawn(run_id, f"{name}-{generation}-{seed}", path, int(seed), generation)
+            for seed in seeds.split(",")
+            for name, path in endpoints.items()
         ]
         result = [call.get() for call in calls]
     elif job == "train":

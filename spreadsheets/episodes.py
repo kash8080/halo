@@ -2,8 +2,10 @@
 
 Prompts are rendered locally with the pinned Inkling 2 renderer, checked against the release's chat template every turn,
 and sent as token IDs to /v1/completions. Replies are parsed locally, so vLLM's tool parser is not on the scoring path.
-Writes run.json, turns.jsonl, results.jsonl and summary.json under --out. Reasoning and reply text are written only
-with --record, to traces.jsonl, and only for training states and the Tinker development slot.
+The final family opens at any generation seed except the pilot seed, after an overlap screen against every pilot-seed
+workbook a model or selection has seen. Writes run.json, turns.jsonl, results.jsonl and summary.json under --out.
+Reasoning and reply text are written only with --record, to traces.jsonl, and only for training states and the Tinker
+development slot.
 """
 
 import argparse
@@ -17,12 +19,14 @@ import time
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
 
 from tml_renderers import chat, renderers
 from transformers import AutoTokenizer
 
 from spreadsheets.actions import Rejected, Workbook
+from spreadsheets.audit import audit
 from spreadsheets.compare import PROTOCOL, SLOTS, workbook_request
 from spreadsheets.generate import VERSION, generate
 from spreadsheets.grading import grade
@@ -30,6 +34,33 @@ from spreadsheets.probes import build_probes, correct, probe_request
 
 EFFORTS = {"low": 0.2, "high": 0.9}
 STOP = PROTOCOL["stop_token_id"]
+# Every pilot-seed workbook that sampling, training, selection or timing used, as a count from index 0 per split.
+RECORDED = {"train": 248, "dev": 108, "timing": 12}
+
+
+def check_generation(split, seed):
+    """Raise SystemExit unless the split may run at this generation seed."""
+    seeds = PROTOCOL["generation_seeds"]
+    if split == "final" and seed == seeds["pilot"]:
+        raise SystemExit("The final family never runs at the pilot seed that holds training and development")
+    if split != "final" and seed == seeds["final"]:
+        raise SystemExit("The reported final seed runs only as the final split")
+
+
+@cache
+def _recorded():
+    return {
+        split: [generate(split, PROTOCOL["generation_seeds"]["pilot"], i) for i in range(n)]
+        for split, n in RECORDED.items()
+    }
+
+
+def audit_final(cases):
+    """Screen final cases against every recorded pilot-seed workbook. Return the report, or raise SystemExit on an overlap."""
+    report = audit({**_recorded(), "final": list(cases)})
+    if report["overlaps"]:
+        raise SystemExit(f"Final workbooks overlap recorded ones: {report['overlaps'][:5]}")
+    return report
 
 
 def is_recordable(split, index):
@@ -311,18 +342,20 @@ def main():
     parser.add_argument("--concurrency", type=int, default=12)
     parser.add_argument("--record", action="store_true", help="also write each episode's messages and sampled IDs")
     args = parser.parse_args()
-    if (args.split == "final") != (args.generation_seed == PROTOCOL["generation_seeds"]["final"]):
-        raise SystemExit("The final family runs only as the final split at its own generation seed")
+    check_generation(args.split, args.generation_seed)
     if args.record and not all(is_recordable(args.split, i) for i in range(args.first, args.first + args.count)):
         raise SystemExit("Only training states and the Tinker development slot may be recorded")
+    cases = [generate(args.split, args.generation_seed, i) for i in range(args.first, args.first + args.count)]
+    screen = audit_final(cases) if args.split == "final" else None
     args.out.mkdir(parents=True, exist_ok=False)
+    if screen:
+        (args.out / "audit.json").write_text(json.dumps(screen, indent=1))
     server = Server(os.environ["VLLM_SERVER_URL"])
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
     tokenizer_sha = hashlib.sha256((Path(args.tokenizer) / "tokenizer.json").read_bytes()).hexdigest()
     if tokenizer_sha != PROTOCOL["tokenizer_sha256"]:
         raise SystemExit("Tokenizer differs from the protocol's")
     low, high = (renderers.Inkling2(effort=EFFORTS[k]) for k in ("low", "high"))
-    cases = [generate(args.split, args.generation_seed, i) for i in range(args.first, args.first + args.count)]
     probes = build_probes() if args.general else []
     run = {
         "server": server.url,
@@ -332,6 +365,7 @@ def main():
         "split": args.split,
         "generation_seed": args.generation_seed,
         "projects": [c.project_id for c in cases],
+        "audit_max_jaccard": screen and screen["max_jaccard"],
         "inference_seed": args.seed,
         "general": len(probes),
         "concurrency": args.concurrency,

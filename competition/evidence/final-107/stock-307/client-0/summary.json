@@ -1,0 +1,31 @@
+{
+ "wall_seconds": 156.4,
+ "episodes": 96,
+ "general": 0,
+ "pass": 43,
+ "grades": {
+  "malformed": 35,
+  "pass": 43,
+  "clean_edit": 5,
+  "wrong": 13
+ },
+ "ends": {
+  "rejected": 28,
+  "finished": 61,
+  "truncated": 7
+ },
+ "by_category": {
+  "anchor": "9/16",
+  "clean": "4/16",
+  "cross_sheet": "8/16",
+  "monthly": "5/16",
+  "range": "9/16",
+  "sign": "8/16"
+ },
+ "clean_write_attempts": 5,
+ "generated_tokens": 176793,
+ "episode_p50": 34.667500000000004,
+ "episode_p90": 55.14,
+ "grade_seconds": 0.29,
+ "errors": 0
+}

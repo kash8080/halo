@@ -31,10 +31,10 @@ track: "ft-inkling"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "LoRA SFT on verified tool-use episodes teaches Inkling 2 Mini to repair spreadsheet formulas"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "spreadsheets/generate.py builds multi-sheet financial workbooks with at most one broken formula: a period rate, a flipped sign, a shifted SUM range, a drifted $ anchor or the wrong source sheet. The model reads cells and writes formulas through three tools (inspect, write, finish). The grader recalculates the workbook under its own inputs and three hidden input changes, so a pasted value or a formula that only fits the visible numbers fails. We sampled stock Mini and a first-round adapter on training workbooks, kept passing episodes whose every turn re-renders to the sampled tokens, and trained a rank-16 attention LoRA with Halo SFT on 1,409 single-turn rows from 236 episodes. Training, development and final workbooks come from different templates; no model saw the final template before the final run."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -55,11 +55,11 @@ base_commit: "f46dfdbb0bd1217101ed308fd449485d0602d01e"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "python -m spreadsheets.train --out /tmp/halo-mini-repair"       # ONE command that reproduces your result
+  config: "spreadsheets/configs/mini-repair-lora.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 62     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -69,18 +69,37 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "final workbooks repaired: correct under the original inputs and three hidden input changes"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "passes out of 288 (96 workbooks x 3 inference seeds)"
+  baseline: 129    # headline number WITHOUT your change (base commit, or the base model)
+  value: 174       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: 211
+  conditions: "Base thinkingmachines/Inkling-2-Mini at 5703cc2 against the same model with the released adapter merged. Final template, generation seed 107, workbooks 0-95, inference seeds 307, 311 and 313, temperature 1, top_p 1, low reasoning effort, at most 16 tool calls and 4,096 generated tokens per workbook. vLLM 0.34.0rc1.dev1133 from the Halo 1.3.1 image, one H200 per run. Gain +15.6 points, 95% interval +8.7 to +22.9 from 10,000 bootstrap draws over workbooks with their three seeds together. Sealed general suite: 256 items, greedy."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+    - {label: "final workbooks, seed 307, of 96", baseline: 43, value: 58}
+    - {label: "final workbooks, seed 311, of 96", baseline: 48, value: 59}
+    - {label: "final workbooks, seed 313, of 96", baseline: 38, value: 57}
+    - {label: "anchor defects, of 48", baseline: 23, value: 32}
+    - {label: "clean workbooks left correct, of 48", baseline: 14, value: 28}
+    - {label: "cross-sheet defects, of 48", baseline: 27, value: 32}
+    - {label: "monthly rate defects, of 48", baseline: 16, value: 20}
+    - {label: "range defects, of 48", baseline: 26, value: 34}
+    - {label: "sign defects, of 48", baseline: 23, value: 28}
+    - {label: "wrong repairs, of 288 (lower is better)", baseline: 32, value: 58}
+    - {label: "writes to clean workbooks, of 48 (lower is better)", baseline: 9, value: 11}
+    - {label: "sealed general suite, of 256", baseline: 151, value: 154}
+    - {label: "sealed instruction following (IFEval), of 64", baseline: 26, value: 28}
+    - {label: "sealed knowledge (MMLU-Pro), of 64", baseline: 35, value: 36}
+    - {label: "sealed math (GSM8K), of 64", baseline: 61, value: 60}
+    - {label: "sealed tool use (BFCL v3), of 64", baseline: 29, value: 30}
+    - {label: "rehearsal: fresh generation seed 109, inference seed 307, of 96", baseline: 33, value: 48}
+    - {label: "rehearsal: same, model retrained by run.command (bit-identical weights), of 96", baseline: 33, value: 57}
+    - {label: "rehearsal: sealed general suite rerun, of 256", baseline: 149, value: 158}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -103,15 +122,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/kash8080/Inkling-2-Mini-sheet-repair"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  recipe: "spreadsheets/configs/mini-repair-lora.yaml"            # path of the Halo config you trained with
+  command: "python -m spreadsheets.train --out /tmp/halo-mini-repair"           # the training command you ran. Its seed goes in result.seed.
+  dataset: "https://huggingface.co/datasets/kash8080/inkling-2-mini-sheet-repair"           # where your FULL training dataset is, on HuggingFace
+  dataset_code: "spreadsheets/"      # path of the code that generated it
+  generated_with: ["Modal: thinkingmachines/Inkling-2-Mini", "Modal: thinkingmachines/Inkling-2-Mini with this project's round-1 adapter"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "python3 -m spreadsheets.evaluate --model <hub id or folder> --seed <inference seed> --generation-seed <107 or a fresh seed> --out /tmp/eval/<name>-<seed>"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "Generated by spreadsheets/generate.py: final split, generation seed 107, workbooks 0-95 (copy in https://huggingface.co/datasets/kash8080/inkling-2-mini-sheet-repair). Sealed general suite pinned in spreadsheets/general_sources.json."         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -150,16 +169,21 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
+builds_on:
+  - "thinkingmachines/Inkling-2-Mini at 5703cc2, Apache-2.0"
+  - "tml-renderers 0.5.1: Inkling 2 rendering and parsing"
+  - "formulas 1.3.4 and openpyxl 3.1.5: independent workbook recalculation"
+  - "Sealed general items from MMLU-Pro, GSM8K, BFCL v3 and IFEval with Google's strict IFEval checker, pinned in spreadsheets/general_sources.json"
+# builds_on: anyone else's published work you reused. You only get credit for what you add on top.
 writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
+artifacts: ["competition/evidence/final-107", "competition/evidence/rehearsal-109"]       # paths with logs, traces or profiles
 agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+notes: "Generation seed 103 holds every training, development and timing workbook; the final family never runs there. Checkpoint 354 of the second training run was chosen by the participant after the development screen, although it missed the rule set beforehand (5 points over the first-round checkpoint with no more writes to clean workbooks). The final results were not used to choose anything."    # free form: anything else the judges should know
+limitations: "One task family on synthetic workbooks. vLLM sampling is not reproducible across runs: the same weights scored 48 and 57 of 96 on the same fresh workbooks and seed, so read single-seed differences of that size as noise. Fresh generation seeds change numbers, layouts and defects but keep the final template. Wrong repairs rose because the adapted model finishes more episodes; most wrong edits and writes to clean workbooks rewrite a correct + to - on a fee sheet that stores fees as negative numbers, as base Mini does. The general suite is a weak regression probe: a rerun with the same greedy settings moved stock from 151 to 149 and the adapted model from 154 to 158, both models score 1 of 32 on BFCL multiple and about a quarter of items hit the 1,024-token cap. No external spreadsheet benchmark was run."    # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

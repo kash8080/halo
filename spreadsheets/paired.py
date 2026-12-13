@@ -107,6 +107,15 @@ def results(folders, kind, split, first):
     return rows
 
 
+def general_results(folders):
+    """General rows from the first folder that ran the sealed suite. Each seed's run scores the same greedy items."""
+    for folder in folders:
+        rows = results([folder], "general", "", 0)
+        if rows:
+            return rows
+    return []
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, nargs="+", required=True, help="endpoint directories holding client-*")
@@ -119,7 +128,7 @@ if __name__ == "__main__":
             results(args.base, "episode", args.split, args.first),
             results(args.new, "episode", args.split, args.first),
         ),
-        "general": compare_general(results(args.base, "general", "", 0), results(args.new, "general", "", 0)),
+        "general": compare_general(general_results(args.base), general_results(args.new)),
         "errors": {"base": len(results(args.base, "error", "", 0)), "new": len(results(args.new, "error", "", 0))},
     }
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
